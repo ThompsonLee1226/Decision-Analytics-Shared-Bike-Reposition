@@ -1,0 +1,309 @@
+{
+  "fig1": {
+    "historical_replay_57d": {
+      "nrp_mean_sat": 830.35,
+      "cfa_mean_sat": 893.26,
+      "nrp_mean_rate_pct": 75.93,
+      "cfa_mean_rate_pct": 81.56,
+      "mean_lift": 62.91,
+      "median_lift": 56.0,
+      "min_lift": 0,
+      "max_lift": 141,
+      "positive_days": 55,
+      "negative_days": 0,
+      "storm_day": "2026-05-22",
+      "storm_demand": 277
+    },
+    "poisson_mc_57d_3rep": {
+      "nrp_mean_sat": 815.08,
+      "cfa_mean_sat": 878.8,
+      "nrp_mean_rate_pct": 74.54,
+      "cfa_mean_rate_pct": 80.26,
+      "mean_lift": 63.71,
+      "median_lift": 62.33
+    },
+    "folds_historical_replay": {
+      "初始训练期": {
+        "n_days": 15,
+        "mean_lift": 72.93,
+        "mean_rate_lift_pp": 7.49,
+        "nrp_rate_pct": 80.1,
+        "cfa_rate_pct": 87.59
+      },
+      "Fold 1 验证期": {
+        "n_days": 14,
+        "mean_lift": 55.57,
+        "mean_rate_lift_pp": 4.92,
+        "nrp_rate_pct": 75.06,
+        "cfa_rate_pct": 79.98
+      },
+      "Fold 2 验证期": {
+        "n_days": 14,
+        "mean_lift": 68.5,
+        "mean_rate_lift_pp": 5.6,
+        "nrp_rate_pct": 72.05,
+        "cfa_rate_pct": 77.65
+      },
+      "Fold 3 验证期": {
+        "n_days": 14,
+        "mean_lift": 53.93,
+        "mean_rate_lift_pp": 4.37,
+        "nrp_rate_pct": 76.22,
+        "cfa_rate_pct": 80.59
+      }
+    }
+  },
+  "fig2": {
+    "date": "2026-05-12",
+    "epochs": 61,
+    "total_demand": 1362,
+    "nrp_satisfied": 946,
+    "cfa_satisfied": 1040,
+    "lift": 94,
+    "time_budget_min_clipped": {
+      "loaded_travel": 111.62,
+      "empty_travel": 70.55,
+      "load": 21.58,
+      "unload": 26.25,
+      "enroute": 10.0,
+      "wait": 0.0,
+      "total_within_T": 240.0,
+      "overtime_past_T": 5.02
+    },
+    "slot_unmet_nrp": [
+      0,
+      0,
+      9,
+      6,
+      77,
+      107,
+      147,
+      70
+    ],
+    "slot_unmet_cfa": [
+      0,
+      0,
+      9,
+      5,
+      58,
+      87,
+      127,
+      36
+    ]
+  },
+  "fig3": {
+    "top_sources_daily_net_load": [
+      [
+        "GP05",
+        24.88
+      ],
+      [
+        "GP26",
+        21.25
+      ],
+      [
+        "GP12",
+        7.35
+      ],
+      [
+        "GP18",
+        6.4
+      ],
+      [
+        "GP04",
+        2.84
+      ]
+    ],
+    "top_sinks_daily_net_unload": [
+      [
+        "GP01",
+        -66.3
+      ],
+      [
+        "GP03",
+        -2.54
+      ],
+      [
+        "GP07",
+        0.0
+      ],
+      [
+        "GP06",
+        0.0
+      ],
+      [
+        "GP14",
+        0.0
+      ]
+    ],
+    "top_loaded_routes_57d": [
+      [
+        "GP02->GP01",
+        259
+      ],
+      [
+        "GP01->GP02",
+        256
+      ],
+      [
+        "GP12->GP18",
+        127
+      ],
+      [
+        "GP26->GP05",
+        125
+      ],
+      [
+        "GP03->GP01",
+        119
+      ],
+      [
+        "GP05->GP26",
+        117
+      ],
+      [
+        "GP18->GP12",
+        115
+      ],
+      [
+        "GP01->GP03",
+        87
+      ]
+    ],
+    "top_empty_routes_57d": [
+      [
+        "GP01->GP04",
+        857
+      ],
+      [
+        "GP04->GP01",
+        606
+      ],
+      [
+        "GP12->GP18",
+        524
+      ],
+      [
+        "GP18->GP12",
+        517
+      ],
+      [
+        "GP08->GP01",
+        205
+      ],
+      [
+        "GP04->GP08",
+        197
+      ]
+    ],
+    "top_shortage_relief": [
+      {
+        "gp_id": "GP01",
+        "nrp_unmet": 194.65,
+        "cfa_unmet": 130.86,
+        "reduction": 63.79
+      },
+      {
+        "gp_id": "GP03",
+        "nrp_unmet": 21.81,
+        "cfa_unmet": 19.4,
+        "reduction": 2.4
+      },
+      {
+        "gp_id": "GP02",
+        "nrp_unmet": 21.37,
+        "cfa_unmet": 24.0,
+        "reduction": -2.63
+      },
+      {
+        "gp_id": "GP10",
+        "nrp_unmet": 8.28,
+        "cfa_unmet": 8.28,
+        "reduction": 0.0
+      },
+      {
+        "gp_id": "GP14",
+        "nrp_unmet": 6.35,
+        "cfa_unmet": 6.35,
+        "reduction": 0.0
+      },
+      {
+        "gp_id": "GP06",
+        "nrp_unmet": 6.04,
+        "cfa_unmet": 6.04,
+        "reduction": 0.0
+      }
+    ],
+    "daily_travel_split_57d_min": {
+      "loaded_travel_mean": 99.79,
+      "empty_travel_mean": 99.01,
+      "empty_share_pct": 49.8
+    }
+  },
+  "fig4": {
+    "chosen_gps": [
+      {
+        "gp_id": "GP05",
+        "role": "供给点",
+        "net_load": 74
+      },
+      {
+        "gp_id": "GP26",
+        "role": "供给点",
+        "net_load": 20
+      },
+      {
+        "gp_id": "GP01",
+        "role": "缺车点",
+        "net_load": -91
+      },
+      {
+        "gp_id": "GP03",
+        "role": "缺车点",
+        "net_load": -3
+      }
+    ],
+    "final_cfa_gp_bikes": 750,
+    "final_nrp_gp_bikes": 844,
+    "final_cfa_path_bikes": 624
+  },
+  "fig5": {
+    "best_grid_point": {
+      "mu": 0.0,
+      "eta": 0.8,
+      "mean_lift": 118.2
+    },
+    "degenerate_05_05_lift": -7.4,
+    "default_02_05_lift": 68.8,
+    "lambda_sensitivity": [
+      {
+        "lam": 0.0,
+        "mean_lift": 79.0
+      },
+      {
+        "lam": 0.02,
+        "mean_lift": 77.6
+      },
+      {
+        "lam": 0.05,
+        "mean_lift": 76.2
+      },
+      {
+        "lam": 0.1,
+        "mean_lift": 68.8
+      },
+      {
+        "lam": 0.2,
+        "mean_lift": 70.0
+      },
+      {
+        "lam": 0.4,
+        "mean_lift": 56.6
+      },
+      {
+        "lam": 0.8,
+        "mean_lift": 24.6
+      }
+    ]
+  }
+}
