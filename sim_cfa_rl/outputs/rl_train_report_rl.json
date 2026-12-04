@@ -1,0 +1,57 @@
+{
+  "tag": "rl",
+  "track": "core_hub_8d",
+  "dim": 8,
+  "agent": "cem",
+  "episodes": 600,
+  "elapsed_sec": 1028.9,
+  "best_reward": 207.85714285714286,
+  "best_params": {
+    "tau_l": 30.0,
+    "tau_d": 75.0,
+    "phi": 0.539,
+    "lam": 0.2556,
+    "mu": 0.4051,
+    "eta": 0.3258,
+    "beta": 0.6184,
+    "enforce_weight_order": true,
+    "loading_horizon_mode": "shift_guarded",
+    "gamma_prepos": 0.5736,
+    "terminal_load_cutoff": true,
+    "gp_weight_mode": "uniform",
+    "hub_weight": 1.0,
+    "hub_gp": "GP01"
+  },
+  "best_action": [
+    0.5323155666911421,
+    0.015623817088568137,
+    0.5386775449022424,
+    0.9529453365798481,
+    0.2715490531135402,
+    0.6377053790658791,
+    0.7941002098841534,
+    0.8567826000691896
+  ],
+  "best_summary": {
+    "mean_lift": 207.85714285714286,
+    "mean_travel_min": 108.73182421428567,
+    "mean_wait_min": 6.071428571428571,
+    "mean_service_rate": 0.8798398521285895,
+    "mean_satisfied": 1080.5,
+    "mean_demand": 1229.2142857142858,
+    "n_episodes": 14
+  },
+  "reward_config": {
+    "lift_weight": 1.0,
+    "travel_weight": 0.0,
+    "wait_weight": 0.0,
+    "service_rate_weight": 0.0,
+    "normalize": false
+  },
+  "artifacts": {
+    "best_json": "/home2/limingxiao/Data-Analytics/Decision-Analytics-Shared-Bike-Reposition/sim_cfa_rl/outputs/rl_best_rl.json",
+    "history_csv": "/home2/limingxiao/Data-Analytics/Decision-Analytics-Shared-Bike-Reposition/sim_cfa_rl/outputs/rl_history_rl.csv",
+    "tuned_yaml": "/home2/limingxiao/Data-Analytics/Decision-Analytics-Shared-Bike-Reposition/sim_cfa_rl/outputs/tuned_rl_rl.yaml",
+    "checkpoint": "/home2/limingxiao/Data-Analytics/Decision-Analytics-Shared-Bike-Reposition/sim_cfa_rl/outputs/rl_agent_rl.json"
+  }
+}

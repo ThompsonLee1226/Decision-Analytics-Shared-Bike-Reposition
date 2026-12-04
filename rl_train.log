@@ -1,0 +1,44 @@
+nohup: ignoring input
+[train] track=core_hub_8d dim=8 | fold=fold2 reps=[0, 1, 2, 3, 4] | agent=cem episodes=600 workers=1
+[train] dataset={'n_dates': 57, 'n_gp': 30, 'date_range': ['2026-03-02', '2026-05-22'], 'fold_sizes': {'fold2': 14, 'fold3': 14}, 'use_oof': True, 'mode': 'poisson_mc', 'workers': 1}
+[train] ep    1 | reward +191.643 | lift  +191.64 | sr 85.68% | trv 110.2 | gen   0 *best
+[train] ep   20 | reward +109.000 | lift  +109.00 | sr 78.95% | trv 147.1 | gen   0
+[train] ep   40 | reward +142.143 | lift  +142.14 | sr 82.63% | trv 123.1 | gen   1
+[train] ep   60 | reward +129.143 | lift  +129.14 | sr 80.95% | trv 129.7 | gen   2
+[train] ep   69 | reward +196.000 | lift  +196.00 | sr 86.03% | trv 111.0 | gen   2 *best
+[train] ep   76 | reward +204.286 | lift  +204.29 | sr 86.71% | trv 109.0 | gen   3 *best
+[train] ep   80 | reward +158.571 | lift  +158.57 | sr 83.99% | trv 137.5 | gen   3
+[train] ep  100 | reward +196.643 | lift  +196.64 | sr 86.11% | trv 104.3 | gen   4
+[train] ep  120 | reward +187.857 | lift  +187.86 | sr 86.64% | trv 117.3 | gen   5
+[train] ep  140 | reward +194.643 | lift  +194.64 | sr 87.18% | trv 108.8 | gen   5
+[train] ep  160 | reward +198.571 | lift  +198.57 | sr 87.25% | trv 105.8 | gen   6
+[train] ep  174 | reward +204.357 | lift  +204.36 | sr 87.05% | trv 110.3 | gen   7 *best
+[train] ep  180 | reward +197.714 | lift  +197.71 | sr 86.49% | trv 109.7 | gen   7
+[train] ep  200 | reward +204.500 | lift  +204.50 | sr 86.72% | trv 109.7 | gen   8 *best
+[train] ep  220 | reward +198.143 | lift  +198.14 | sr 86.53% | trv 111.2 | gen   9
+[train] ep  240 | reward +196.143 | lift  +196.14 | sr 87.30% | trv 110.9 | gen  10
+[train] ep  252 | reward +204.643 | lift  +204.64 | sr 87.72% | trv 107.6 | gen  10 *best
+[train] ep  260 | reward +202.714 | lift  +202.71 | sr 87.57% | trv 110.3 | gen  10
+[train] ep  265 | reward +204.929 | lift  +204.93 | sr 87.09% | trv 110.9 | gen  11 *best
+[train] ep  276 | reward +207.071 | lift  +207.07 | sr 87.26% | trv 109.3 | gen  11 *best
+[train] ep  280 | reward +203.500 | lift  +203.50 | sr 87.64% | trv 106.9 | gen  11
+[train] ep  300 | reward +205.286 | lift  +205.29 | sr 86.78% | trv 109.7 | gen  12
+[train] ep  320 | reward +199.929 | lift  +199.93 | sr 87.61% | trv 109.8 | gen  13
+[train] ep  340 | reward +200.071 | lift  +200.07 | sr 87.36% | trv 113.8 | gen  14
+[train] ep  360 | reward +197.143 | lift  +197.14 | sr 86.46% | trv 116.0 | gen  15
+[train] ep  380 | reward +199.571 | lift  +199.57 | sr 87.33% | trv 110.0 | gen  15
+[train] ep  400 | reward +200.500 | lift  +200.50 | sr 87.40% | trv 111.0 | gen  16
+[train] ep  420 | reward +204.643 | lift  +204.64 | sr 87.05% | trv 111.1 | gen  17
+[train] ep  440 | reward +205.143 | lift  +205.14 | sr 87.09% | trv 110.0 | gen  18
+[train] ep  460 | reward +204.143 | lift  +204.14 | sr 87.69% | trv 108.8 | gen  19
+[train] ep  480 | reward +203.929 | lift  +203.93 | sr 86.67% | trv 110.3 | gen  20
+[train] ep  500 | reward +205.500 | lift  +205.50 | sr 86.79% | trv 109.9 | gen  20
+[train] ep  502 | reward +207.857 | lift  +207.86 | sr 87.98% | trv 108.7 | gen  20 *best
+[train] ep  520 | reward +206.929 | lift  +206.93 | sr 87.24% | trv 109.5 | gen  21
+[train] ep  540 | reward +200.214 | lift  +200.21 | sr 87.64% | trv 109.3 | gen  22
+[train] ep  560 | reward +206.929 | lift  +206.93 | sr 86.91% | trv 109.2 | gen  23
+[train] ep  580 | reward +195.786 | lift  +195.79 | sr 87.27% | trv 109.8 | gen  24
+[train] ep  600 | reward +205.571 | lift  +205.57 | sr 86.81% | trv 110.5 | gen  25
+
+[train] done in 1028.9s | best reward=+207.857 lift=+207.86 sr=87.98%
+[train] tuned sim config -> /home2/limingxiao/Data-Analytics/Decision-Analytics-Shared-Bike-Reposition/sim_cfa_rl/outputs/tuned_rl_rl.yaml
