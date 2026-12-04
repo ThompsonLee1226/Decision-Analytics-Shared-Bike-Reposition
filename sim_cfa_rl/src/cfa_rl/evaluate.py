@@ -90,13 +90,31 @@ def evaluate(
     best_json: str | Path | None = None,
     params_yaml: str | Path | None = None,
     test_reps: int | None = None,
+    quick: bool = False,
+    compare: bool = True,
+    audit_insample: bool | None = None,
 ) -> dict[str, Any]:
+    """Score trained parameters on the test fold.
+
+    ``quick=True`` is the post-training preview: 3 replications, no comparison
+    policies, no in-sample audit. It writes ``rl_eval_<tag>_quick.*`` so the
+    full locked-test artefacts are never overwritten.
+    """
     cfg = load_rl_config(rl_config_path)
     sim = cfg["sim"]
     ev_cfg = cfg["evaluation"]
     out_dir = Path(ev_cfg["out_dir"])
     tag = ev_cfg.get("tag", "rl")
     best_json = Path(best_json) if best_json else out_dir / f"rl_best_{tag}.json"
+
+    if quick:
+        if test_reps is None:
+            test_reps = 3
+        compare = False
+        if audit_insample is None:
+            audit_insample = False
+    if audit_insample is None:
+        audit_insample = bool(ev_cfg.get("audit_insample", False))
 
     if params_yaml is not None:
         params = _params_from_yaml(Path(params_yaml))
@@ -118,7 +136,10 @@ def evaluate(
         folds=folds,
     )
     test_dates = evaluator.fold_indices(test_fold)
-    print(f"[eval] params from {source}\n[eval] test_fold={test_fold} ({len(test_dates)}d) reps={len(reps)}")
+    mode_note = " QUICK PREVIEW" if quick else ""
+    print(f"[eval]{mode_note} params from {source}\n[eval] test_fold={test_fold} "
+          f"({len(test_dates)}d) reps={len(reps)}"
+          f" compare={compare} insample_audit={audit_insample}")
     print(f"[eval] dataset={evaluator.dataset_summary()}")
 
     rl_result = evaluator.evaluate(params, test_dates, reps)
@@ -135,7 +156,7 @@ def evaluate(
     # Optional comparison policies (e.g. tuned_hub.yaml, tuned_7d.yaml)
     comparisons: dict[str, Any] = {}
     rl_rows = {(r["date_idx"], r["replication"]): r for r in rl_result.rows}
-    for cmp_path in ev_cfg.get("compare_yamls", []):
+    for cmp_path in (ev_cfg.get("compare_yamls", []) if compare else []):
         try:
             cmp_params = _params_from_yaml(Path(cmp_path))
         except Exception as exc:  # missing/invalid file shouldn't kill the run
@@ -160,7 +181,7 @@ def evaluate(
         report["comparisons"] = comparisons
 
     # Leakage audit: same params, in-sample forecasts instead of OOF
-    if ev_cfg.get("audit_insample", False):
+    if audit_insample:
         try:
             ev_in = SimulationEvaluator(
                 config_path=sim["config"],
@@ -180,11 +201,12 @@ def evaluate(
         except Exception as exc:
             print(f"[eval] insample audit skipped: {exc}")
 
-    # Persist
+    # Persist (quick previews get their own suffix so the locked-test files survive)
+    suffix = "_quick" if quick else ""
     out_dir.mkdir(parents=True, exist_ok=True)
-    json_path = out_dir / f"rl_eval_{tag}.json"
+    json_path = out_dir / f"rl_eval_{tag}{suffix}.json"
     json_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    csv_path = out_dir / f"rl_eval_{tag}.csv"
+    csv_path = out_dir / f"rl_eval_{tag}{suffix}.csv"
     evaluator.rows_to_frame(rl_result.rows).to_csv(csv_path, index=False)
 
     # Console summary
@@ -220,8 +242,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--best-json", type=Path, default=None)
     parser.add_argument("--params-yaml", type=Path, default=None, help="Evaluate a sim_cfa YAML instead")
     parser.add_argument("--test-reps", type=int, default=None)
+    parser.add_argument("--quick", action="store_true",
+                        help="3 reps, no comparisons, no leakage audit (saves *_quick.*)")
+    parser.add_argument("--no-compare", action="store_true", help="Skip compare_yamls")
+    parser.add_argument("--no-insample", action="store_true", help="Skip the leakage audit")
     args = parser.parse_args(argv)
-    evaluate(args.config, args.best_json, args.params_yaml, args.test_reps)
+    evaluate(
+        args.config,
+        args.best_json,
+        args.params_yaml,
+        args.test_reps,
+        quick=args.quick,
+        compare=not args.no_compare,
+        audit_insample=False if args.no_insample else None,
+    )
     return 0
 
 

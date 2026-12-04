@@ -294,6 +294,7 @@ reward = w_lift · mean_lift + w_sr · 100·service_rate − w_travel · travel_
 sim_cfa_rl/
 ├── RL_GUIDE.md                     # 本文档
 ├── requirements.txt                # 核心依赖（SB3 依赖在注释里）
+├── requirements-viz.txt            # 可选可视化依赖（matplotlib/pillow，视频另需 opencv）
 ├── conftest.py                     # 让 pytest 能找到 cfa_rl
 ├── configs/
 │   └── rl_default.yaml             # 你要改的唯一配置：赛道/奖励/智能体/回合数/评估
@@ -314,7 +315,10 @@ sim_cfa_rl/
 │       └── cem_agent.py            # ★ 可运行的 CEM 参考算法
 ├── scripts/
 │   ├── train.py                    # 入口：python scripts/train.py
-│   ├── evaluate.py                 # 入口：python scripts/evaluate.py
+│   ├── evaluate.py                 # 入口：python scripts/evaluate.py（--quick 只看 3 rep）
+│   ├── report_run.py               # 零仿真速览：最优回合/参数/学习曲线
+│   ├── visualize_result.py         # 从训练结果重仿真出路线动画/看板（默认不出视频）
+│   ├── benchmark_sim_runtime.py    # 单次仿真耗时与并行加速基准
 │   ├── custom_agent_template.py    # ★ 换算法模板（含一个可用的爬山智能体）
 │   └── train_ppo_sb3.py            # 可选：SB3 PPO 模板
 ├── tests/                          # 免数据单元测试（参数编码/智能体/奖励/配置）
@@ -440,6 +444,25 @@ python -B sim_cfa_rl/scripts/evaluate.py --params-yaml sim_cfa/configs/tuned_hub
 cd sim_cfa
 PYTHONPATH=src python -B -m sim_cfa.cli run --config ../sim_cfa_rl/outputs/tuned_rl_rl.yaml --n-days 14 --reps 3
 ```
+
+### 6.1 训练之后：分层验收与按需可视化（推荐流程）
+
+训练本身**只产出参数文件**（JSON/YAML），不跑视频、不画图。后处理按"先快后慢"分四层，不满意就停在前一层：
+
+| 层 | 命令 | 模拟量 | 本机实测 | 什么时候用 |
+| --- | --- | --- | --- | --- |
+| 0 · 看训练结果 | `python -B sim_cfa_rl/scripts/report_run.py --plot` | **0 次** | <1 s | 训练一结束，先看最优回合/参数/学习曲线 |
+| 1 · 快速预览 | `python -B sim_cfa_rl/scripts/evaluate.py --quick` | 14 天 × 3 rep = 42 | ~18 s | 想看测试折（Fold3）大概多少 lift |
+| 2 · 按需可视化 | `python -B sim_cfa_rl/scripts/visualize_result.py --date 2026-05-12` | 1 天（路线图）+ 57 天×2（看板） | ~3 s / ~18 s | 结果满意后，再做单日动画和总览看板 |
+| 3 · 正式验收 | `python -B sim_cfa_rl/scripts/evaluate.py` | 420×(1+2 对照) + 泄漏审计 | ~4–6 min | 定稿：30 次 CRN、95% CI、p 值、对照、审计 |
+
+要点：
+
+- `--quick` 的结果写到 `rl_eval_<tag>_quick.json/.csv`，**不会覆盖**正式验收文件；也可用 `--test-reps N` 自定义次数，`--no-compare` / `--no-insample` 单独关掉对照或泄漏审计。
+- `visualize_result.py` 会读 `rl_best_<tag>.json`（或 `--params-yaml`），先导出临时 `sim` 配置再重新仿真，因此"训练 → 可视化"完全解耦：任何一次训练结果都能随时重新出图，不需要训练时顺带渲染。
+- 视频是显式开关：默认 `--skip-mp4` 只出 2 秒的交互式 HTML；加 `--video` 才渲染 MP4（需要 `opencv-python`，慢一个数量级）。
+- 可视化输出默认在 `sim_cfa_rl/outputs/viz/`：`cfa_route_player_<date>.html`、`sim_dashboard.html`（9 个视图：57 天/两折/代表日）。
+- 依赖：看板和路线 HTML 需要 `matplotlib + pillow`（见 `requirements-viz.txt`）；看板本身只需核心依赖。
 
 ---
 

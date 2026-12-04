@@ -1,0 +1,9 @@
+# Visualization extras (only needed by scripts/visualize_result.py).
+-r requirements.txt
+
+# Single-day route player (HTML) and the 57-day dashboard rendering
+matplotlib>=3.7
+pillow>=10
+
+# Only for `visualize_result.py --video` (MP4 export)
+# opencv-python>=4.8

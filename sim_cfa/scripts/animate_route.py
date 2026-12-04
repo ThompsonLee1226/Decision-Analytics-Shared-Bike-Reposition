@@ -18,14 +18,12 @@ import sys
 import time
 import zipfile
 
-import cv2
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from PIL import Image
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 SRC_DIR = ROOT_DIR / "src"
@@ -360,6 +358,8 @@ def _render_mp4(
     out_mp4: Path,
 ) -> dict:
     """Render 1600x900 @ 20fps MP4 animation with 5-state GP regime encoding and HUD summary."""
+    import cv2  # optional: only needed for video export
+
     plt.rcParams.update(
         {
             "font.sans-serif": ["Microsoft YaHei", "SimHei", "DejaVu Sans"],
@@ -1314,6 +1314,9 @@ def main(argv: list[str] | None = None) -> int:
     sim = _simulate_detailed_day(ds, args.date, cfg)
     mp4_info: dict | None = None
     if not args.skip_mp4:
+        import cv2
+        from PIL import Image
+
         mp4_path = args.out_dir / f"cfa_route_{args.date}.mp4"
         mp4_info = _render_mp4(ds, sim, gp_xy, path_xy_map, cfg, mp4_path)
         cap = cv2.VideoCapture(str(mp4_path.resolve()))
