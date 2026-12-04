@@ -1,0 +1,62 @@
+# RL / policy-search configuration for the CFA parameter tuner.
+# Relative paths below are resolved against THIS file's directory (sim_cfa_rl/configs).
+
+sim:
+  # Base simulator config supplies paths / operations / environment / depot.
+  # Its own `cfa:` block is overwritten by the RL-searched parameters.
+  config: ../../sim_cfa/configs/default.yaml
+  # Zero-leakage OOF predictions used by the policy decision side.
+  oof_csv: ../../sim_cfa/outputs/gp_oof_predictions.csv
+  use_oof: true
+  mode: poisson_mc            # poisson_mc | historical_replay
+  workers: 1                  # 1 = serial (always works). Set to #cores-2 to parallelise.
+
+folds:
+  # Inclusive date ranges. These match the OOF split used in tune_cfa.py.
+  fold2: ["2026-04-13", "2026-04-30"]   # TRAIN / select parameters
+  fold3: ["2026-05-06", "2026-05-22"]   # LOCKED TEST (evaluated once)
+
+param_space:
+  track: core_hub_8d         # core_hub_8d (8-D) | standard_7d (7-D)
+  tau_n: null                # null -> read operations.tau_n from the base sim config
+  gp_weight_mode: uniform    # uniform (recommended) | hub_boost | demand_share
+  hub_weight: 1.0
+  hub_gp: GP01
+
+training:
+  train_fold: fold2
+  resample_each_episode: true   # sample random replications per episode (reduces CRN overfit)
+  episodes_per_batch: 1         # #replications drawn per episode when resampling
+  train_reps: [0, 1, 2, 3, 4]   # replication pool to draw from
+  total_episodes: 600           # total simulator evaluations (each = one param x batch)
+  log_every: 20
+  seed: 0
+
+reward:
+  # Default objective == mean lift over NRP (bikes/shift), matching tune_cfa.py.
+  lift_weight: 1.0
+  travel_weight: 0.0          # e.g. 0.05 penalises travel minutes
+  wait_weight: 0.0
+  service_rate_weight: 0.0    # e.g. 2.0 rewards service-rate percentage points
+  normalize: false            # true -> lift divided by mean demand (fractional)
+
+agent:
+  name: cem                   # cem | random  (custom -> see scripts/custom_agent_template.py)
+  cem:
+    population_size: 24
+    elite_frac: 0.25
+    init_std: 0.30
+    min_std: 0.02
+    extra_std: 0.0
+  random:
+    seed: null
+
+evaluation:
+  test_fold: fold3
+  test_reps: 30               # Fold-3 locked test replications (30 = paper protocol)
+  audit_insample: true        # also score with in-sample forecasts to report optimism bias
+  compare_yamls:
+    - ../../sim_cfa/configs/tuned_hub.yaml
+    - ../../sim_cfa/configs/tuned_7d.yaml
+  out_dir: ../outputs
+  tag: rl

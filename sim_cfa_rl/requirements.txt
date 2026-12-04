@@ -1,0 +1,9 @@
+# Core (same stack as sim_cfa)
+numpy>=1.24
+scipy>=1.10
+pandas>=2.0
+pyyaml>=6.0
+
+# Optional: only for scripts/train_ppo_sb3.py (Gym-based learners)
+# gymnasium>=0.29
+# stable-baselines3>=2.2

@@ -36,3 +36,5 @@ xgb_bikeflow/data/dataset_train_20260921_lsz.csv.gz
 EDA.zip
 
 __pycache__/
+# Local simulation inputs (not tracked; copy the vendor archives here)
+restricted_zgc_data/
