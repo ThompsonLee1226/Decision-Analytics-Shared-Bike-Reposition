@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.claude/
+outputs/*.mp4
+outputs/*.pkl

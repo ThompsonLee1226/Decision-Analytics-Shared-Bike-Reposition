@@ -1,0 +1,42 @@
+# Default configuration for Team 1's Rolling CFA Dynamic Bike-Repositioning Simulator
+# Follows hw8_2.pdf (Sections 3-4) and Luo et al. (2022) MDP & Table 4 operational parameters.
+
+paths:
+  # Resolved relative to this config file's directory (sim_cfa/configs/)
+  hw8_zip: "../../restricted_zgc_data/HW8_新版GP_Arc_Path_Patch_需求预测_20261127.zip"
+  group3_zip: "../../restricted_zgc_data/第三组提交文件.zip"
+
+operations:
+  shift_duration_min: 240.0   # T: 06:30-10:30 (8 half-hour slots)
+  slot_duration_min: 30.0     # Half-hourly forecast/actual slot length
+  vehicle_capacity: 20        # Q: max bike capacity of mover vehicle
+  initial_empty_slots: 20     # Q_0: starts empty (Q - Q_0 = 0 bikes on vehicle)
+  tau_n: 0.25                 # Unit loading/unloading time at a GP (min/bike)
+  tau_a: 0.5                  # Unit en-route collection time on an arc (min/bike)
+  tau_w: 5.0                  # Fallback waiting duration (min)
+  delta_t: 5.0                # Lookahead slot discretization step (min) in Eq. (6)-(9)
+  tau_u: 5.0                  # Environment exogenous sub-period step (min), Luo et al. Fig. 11
+  enforce_path_capacity: false  # Luo et al. Sec 5.1: no upper capacity cap on arcs by default
+
+depot:
+  mode: "virtual_zero"        # virtual_zero | virtual_uniform | gp_start
+  uniform_travel_time_min: 0.0  # Used only when mode == virtual_uniform
+  start_gp: "GP01"            # Used only when mode == gp_start
+
+environment:
+  mode: "poisson_mc"          # poisson_mc | historical_replay
+  gp_rate_source: "actuals"   # actuals | predictions (for poisson_mc GP ground-truth rates)
+  seed: 42
+  n_replications: 10
+
+cfa:
+  # Current-GP marginal shortage relief G_{l_k}(x_k^L) has unit weight 1.0.
+  # Weight order constraint: 0 <= eta <= mu <= beta <= 1 - lam*tau_n and beta >= lam*tau_n.
+  enforce_weight_order: true
+  beta: 0.95                  # Destination shortage relief weight: beta * min(R, U_i)
+  tau_l: 60.0                 # Loading lookahead window (min)
+  tau_d: 60.0                 # Unloading lookahead window (min)
+  phi: 0.5                    # Max en-route collection time as a fraction of arc travel time
+  lam: 0.1                    # Time cost weight (bikes/min)
+  mu: 0.5                     # Marginal value of net retained bikes on vehicle
+  eta: 0.45                   # Marginal value of potential future loading at target GP
