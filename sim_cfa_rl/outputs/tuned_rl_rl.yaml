@@ -1,8 +1,8 @@
 # RL (cem) tuned on fold2 | track=core_hub_8d | best episode reward=+207.857
 paths:
-  hw8_zip: /home2/limingxiao/Data-Analytics/Decision-Analytics-Shared-Bike-Reposition/restricted_zgc_data/HW8_新版GP_Arc_Path_Patch_需求预测_20261127.zip
-  group3_zip: /home2/limingxiao/Data-Analytics/Decision-Analytics-Shared-Bike-Reposition/restricted_zgc_data/第三组提交文件.zip
-  gp_pred_override_csv: /home2/limingxiao/Data-Analytics/Decision-Analytics-Shared-Bike-Reposition/sim_cfa/outputs/gp_oof_predictions.csv
+  hw8_zip: ../../restricted_zgc_data/HW8_新版GP_Arc_Path_Patch_需求预测_20261127.zip
+  group3_zip: ../../restricted_zgc_data/第三组提交文件.zip
+  gp_pred_override_csv: ../../sim_cfa/outputs/gp_oof_predictions.csv
 operations:
   shift_duration_min: 240.0
   slot_duration_min: 30.0

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -54,6 +55,16 @@ def build_agent(name: str, dim: int, cfg: dict[str, Any], warm_start: np.ndarray
     raise ValueError(f"Unknown agent {name!r}; known: 'cem', 'random'")
 
 
+def _portable_path(target: Path, base_dir: Path) -> str:
+    """Return a POSIX-style path relative to ``base_dir`` when on the same drive."""
+    target_abs = target.resolve()
+    base_abs = base_dir.resolve()
+    try:
+        return os.path.relpath(target_abs, base_abs).replace("\\", "/")
+    except ValueError:
+        return str(target_abs)
+
+
 def export_sim_config(
     base_config_path: str | Path,
     params,
@@ -63,20 +74,21 @@ def export_sim_config(
 ) -> Path:
     """Write a runnable ``sim_cfa`` YAML with ``cfa`` replaced by ``params``.
 
-    Paths are rewritten to absolute so the exported config works from any folder.
+    Paths are written relative to ``out_yaml``'s directory so the exported YAML
+    stays portable across machines and operating systems.
     """
     base_config_path = Path(base_config_path)
+    out_yaml = Path(out_yaml)
+    out_yaml.parent.mkdir(parents=True, exist_ok=True)
     base_cfg = load_config(base_config_path)  # to resolve relative paths
     raw = yaml.safe_load(base_config_path.read_text(encoding="utf-8"))
     raw["cfa"] = asdict(params)
     raw.setdefault("paths", {})
-    raw["paths"]["hw8_zip"] = str(base_cfg.paths.hw8_zip)
-    raw["paths"]["group3_zip"] = str(base_cfg.paths.group3_zip)
+    raw["paths"]["hw8_zip"] = _portable_path(base_cfg.paths.hw8_zip, out_yaml.parent)
+    raw["paths"]["group3_zip"] = _portable_path(base_cfg.paths.group3_zip, out_yaml.parent)
     if oof_csv:
-        raw["paths"]["gp_pred_override_csv"] = str(Path(oof_csv).resolve())
+        raw["paths"]["gp_pred_override_csv"] = _portable_path(Path(oof_csv), out_yaml.parent)
     header = f"# {comment}\n" if comment else ""
-    out_yaml = Path(out_yaml)
-    out_yaml.parent.mkdir(parents=True, exist_ok=True)
     out_yaml.write_text(
         header + yaml.safe_dump(raw, sort_keys=False, allow_unicode=True), encoding="utf-8"
     )

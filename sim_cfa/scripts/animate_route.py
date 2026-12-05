@@ -18,10 +18,6 @@ import sys
 import time
 import zipfile
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
@@ -358,7 +354,11 @@ def _render_mp4(
     out_mp4: Path,
 ) -> dict:
     """Render 1600x900 @ 20fps MP4 animation with 5-state GP regime encoding and HUD summary."""
-    import cv2  # optional: only needed for video export
+    import cv2
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
 
     plt.rcParams.update(
         {
