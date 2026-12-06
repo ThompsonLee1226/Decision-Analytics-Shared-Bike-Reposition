@@ -165,9 +165,22 @@ python -B scripts/tune_cfa.py --oof-csv outputs/gp_oof_predictions.csv --workers
 # 7. 重新生成零依赖离线交互诊断仪表盘（outputs/sim_dashboard.html）
 python -B scripts/build_dashboard.py --config configs/tuned_hub.yaml --oof-csv outputs/gp_oof_predictions.csv
 
-# 8. 重新渲染 50 秒真实路网高清 MP4 视频 + 五态监测离线交互 HTML 播放器
+# 8. 重新渲染 50 秒真实路网高清 MP4 视频 + 离线交互 HTML 播放器
 #    (a) Fold 2 验证高峰日 2026-04-21
 python -B scripts/animate_route.py --config configs/tuned_hub.yaml --oof-csv outputs/gp_oof_predictions.csv --date 2026-04-21
 #    (b) Fold 3 锁定测试高峰日 2026-05-12
 python -B scripts/animate_route.py --config configs/tuned_hub.yaml --oof-csv outputs/gp_oof_predictions.csv --date 2026-05-12
 ```
+
+---
+
+## 6. 术语规范与词汇表约束（图表与文档硬规则）
+
+所有后续图表、PPT 配文、分析文档与脚本标注必须严格遵守以下术语白名单，**严禁自造新词**：
+
+1. **领域专业术语**仅限引用以下两份权威来源：
+   - **课程核心论文**：`课程资料/luo-etal-2022_transport sci_dynamic intra-cell repositioning in free-floating bike sharing systems.pdf`（Luo et al., 2022, *Transportation Science* — 如动态小区域重平衡、滚动 CFA、NRP 无调度策略、需求满足量、未满足需求、服务率、相对 NRP 增量 `lift`、装卸前瞻窗口 $\tau_L / \tau_D$、沿途收集 $\phi$、时间成本 $\lambda$、权重参数 $\beta, \mu, \eta$、装卸耗时 $\tau_n$、沿途收集耗时 $\tau_a$、等待时间 $\tau_w$、车辆容量 $Q$、行驶时间等）。
+   - **项目统一词汇表**：`Dictionary.xlsx`（精确词条：格点 `grid`、路径 `road`、集散点 `gathering point / GP`、`horizon`（工作日 6:30–10:30）、高峰期 `peak`（7:00–9:59）、前高峰 `pre-peak`（6:30–6:59）、后高峰 `post-peak`、离开(率) `departure (rate)`、到达(率) `arrival (rate)`、工人 `mover`、`patch`、点 `node`、弧 `arc`）。
+2. **训练与评估用语**仅限机器学习、强化学习与仿真优化的通用标准词（如训练集/验证集/测试集、样本外 OOF、样本内、奖励、损失、均值、标准差、标准误、95% 置信区间、回合、迭代代次、样本、参数分布、重复次数、候选策略、归一化动作）。
+3. **禁止生造组合词**（如“精英均值”“探索宽度”“探索标准差”“横轨”“无拒绝单调映射”“潜缺核心”“濒危预警”“全网 L1 失衡”等），一律改回标准词（如“参数均值”“参数标准差”“横轴”“单调映射”“GP01 / 其他集散点”或直接物理量）。
+4. **一图一主题与完整双轴标注**：凡无直接并排对照关系的图表一律拆分为独立大图，禁止为凑版面硬拼 2×2 多宫格；每张含坐标轴的图均须完整写明横轴与纵轴的中文物理名称及单位。

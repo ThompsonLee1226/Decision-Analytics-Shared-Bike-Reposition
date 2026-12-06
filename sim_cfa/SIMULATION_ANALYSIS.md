@@ -235,3 +235,14 @@
 3. **消除分箱浮点归属漂移**：将 `environment.py` 中调运量分箱索引由 `int(t_k // tau_u)` 改为单调一致的 `min(self.next_bin, n_bins - 1)`。
 4. **完善 OCBA 终态统计与全轮次耗时累计**：修正 `tune_cfa.py` 中 OCBA 末轮后 `apcs` 未重算及 `travel/wait` 仅计首轮的问题。
 5. **消除 OOF 覆盖重复逻辑**：`build_dashboard.py` 与 `animate_route.py` 统一复用 `load_dataset(replace(cfg.paths, gp_pred_override_csv=...))` 边界校验入口。
+
+---
+
+## 6. 术语与图表命名规范
+
+为保证汇报图表、代码标注与书面报告的学术严谨性，本项目确立以下**术语白名单约束**（已同步写入全局 Skill `academic-figure-craft`）：
+
+- **领域术语来源锁定**：所有业务与运筹建模术语仅使用 **Luo et al. (2022)**（`课程资料/luo-etal-2022_transport sci_dynamic intra-cell repositioning in free-floating bike sharing systems.pdf`）与项目词汇表 **`Dictionary.xlsx`**（格点 `grid`、路径 `road`、集散点 `gathering point / GP`、`horizon`、高峰期/前高峰/后高峰、离开/到达(率)、工人 `mover`、`patch`、点 `node`、弧 `arc`）中出现过的概念。
+- **训练术语锁定通用标准词**：模型与策略优化部分仅使用通用训练词（奖励、损失、参数均值、参数标准差、标准误、95% 置信区间、回合、迭代代次、样本、参数分布、重复次数、样本外 OOF / 样本内）。
+- **严禁自造新词与口语化标题**：禁止使用“精英均值”“探索宽度”“横轨”“无拒绝单调映射”“潜缺核心”“L1 失衡”等未在论文或词汇表中出现的生造词，也禁止在图题中使用口语化问句；所有衍生指标须在副标题或图注中给出明确计算公式。
+- **一图一主题与完整双轴标注**：非明显需要直接并排比较的图表应拆分为独立单图，避免硬拼 2×2 四宫格造成视觉拥挤；每张含坐标轴的图表均须明确标注横轴与纵轴名称及物理单位。
