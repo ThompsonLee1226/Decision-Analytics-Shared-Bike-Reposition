@@ -1,0 +1,12 @@
+/data/
+/runs/
+/docs/arcs/
+/docs/gp_arc_viz/
+/forecast.json
+
+/.claude/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.pyc
+*.egg-info/
