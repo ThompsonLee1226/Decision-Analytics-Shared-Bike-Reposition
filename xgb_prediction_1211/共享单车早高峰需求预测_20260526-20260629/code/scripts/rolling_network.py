@@ -12,6 +12,7 @@ from rolling_patch import FIRST, ROOT, cal, operating_days, read_orders
 from bike_forecast.cli import load_inputs
 from bike_forecast.features import CHANNELS, RainTable
 from bike_forecast.gp_patch import GPPatchModel, LEGACY
+from bike_forecast.patch_arc import transfer_weights
 from bike_forecast.train_gp_patch import fit_selected, target_panels
 
 
@@ -41,6 +42,13 @@ def run(config, output):
     results = {name: [] for name in sizes}
     schedule = []
     (output / "models").mkdir()
+    # Build the Patch->Arc transfer matrix once from the initial 57 training days
+    # and reuse it for every batch, so the weights never move with the window.
+    first_train_days = dates[dates < targets[0]]
+    assert len(first_train_days) == 57
+    weights = transfer_weights(
+        panels["gp"][panels["gp"].date.isin(first_train_days)], history.arcs, history.links,
+    )
     for i in range(0, len(targets), 5):
         block = targets[i:i+5]
         train_days = dates[dates < block[0]]
@@ -48,7 +56,7 @@ def run(config, output):
         train = {name: frame[frame.date.isin(train_days)] for name, frame in panels.items()}
         training_rain = RainTable()
         training_rain.hourly = rain.hourly[rain.hourly.index.normalize().isin(train_days)]
-        model = fit_selected(train, choices, replace(history, days=train_days), training_rain)
+        model = fit_selected(train, choices, replace(history, days=train_days), training_rain, weights)
         model_date = block[0].date().isoformat()
         path = output / "models" / f"gp_patch_{model_date}.json"
         path.write_text(json.dumps(model.state(), separators=(",", ":")), encoding="utf-8")

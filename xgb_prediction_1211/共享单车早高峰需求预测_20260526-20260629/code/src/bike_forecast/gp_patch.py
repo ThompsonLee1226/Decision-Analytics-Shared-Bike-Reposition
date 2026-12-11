@@ -15,10 +15,10 @@ from . import calendar as cal
 from .features import (
     CHANNELS, OFFSET_FLOOR, PoissonTrend, RainTable, fit_daily_trend, gp_features, gp_margin,
 )
-from .patch_arc import ENDPOINTS, allocate_patches
+from .patch_arc import ENDPOINTS, allocate_with_weights
 from .train_gp import PARAMS, fit_channel
 
-FORMAT = "bike_forecast_gp_patch_v1"
+FORMAT = "bike_forecast_gp_patch_v2"
 PROFILE = "profile"
 FLOORED_PROFILE = "floored_profile"
 TREE = "point_tree"
@@ -112,6 +112,7 @@ class GPPatchModel:
     patch: dict[str, PointChannel]
     arcs: pd.DataFrame
     links: pd.DataFrame
+    patch_to_arc: pd.DataFrame
     rain: RainTable | None
     training_days: int
     trained_until: str
@@ -123,6 +124,13 @@ class GPPatchModel:
             "patch": {channel: model.state() for channel, model in self.patch.items()},
             "arcs": self.arcs[ENDPOINTS].to_dict("records"),
             "links": self.links[["patch_id", "arc_id"]].to_dict("records"),
+            "patch_to_arc": [
+                {"patch_id": pid, "arc_id": aid, "weight": float(weight)}
+                for pid, aid, weight in zip(
+                    self.patch_to_arc.patch_id, self.patch_to_arc.arc_id,
+                    self.patch_to_arc.weight,
+                )
+            ],
             "rain": None if self.rain is None else self.rain.state(),
             "training_days": self.training_days,
             "trained_until": self.trained_until,
@@ -137,12 +145,18 @@ class GPPatchModel:
         patch = {channel: PointChannel.from_state(state["patch"][channel]) for channel in CHANNELS}
         arcs = pd.DataFrame(state["arcs"], columns=ENDPOINTS)
         links = pd.DataFrame(state["links"], columns=["patch_id", "arc_id"])
+        weights = pd.DataFrame(state["patch_to_arc"], columns=["patch_id", "arc_id", "weight"])
         patch_ids = set(patch[CHANNELS[0]].means.index.get_level_values("unit"))
         if (set(links.patch_id) != patch_ids or links.duplicated().any()
                 or not set(links.arc_id) <= set(arcs.arc_id) or arcs.arc_id.duplicated().any()):
             raise ValueError(f"{path}: invalid or incomplete Arc–Patch mapping")
+        if (set(zip(weights.patch_id, weights.arc_id)) != set(zip(links.patch_id, links.arc_id))
+                or not np.isfinite(weights.weight).all()
+                or not np.allclose(weights.groupby("patch_id").weight.sum(), 1.0, atol=1e-9)):
+            raise ValueError(f"{path}: invalid Patch–Arc weight matrix")
         rain = None if state["rain"] is None else RainTable.from_state(state["rain"])
-        return cls(gp, patch, arcs, links, rain, state["training_days"], state["trained_until"])
+        return cls(gp, patch, arcs, links, weights, rain,
+                   state["training_days"], state["trained_until"])
 
     def predict_day(
         self, day: date, rain_flags: list[int] | None = None,
@@ -169,7 +183,7 @@ class GPPatchModel:
             gp[channel] = self.gp[channel].predict(gp, gp_rain)
             patch[channel] = self.patch[channel].predict(patch, patch_rain)
         patch = patch.rename(columns={"unit": "patch_id"})
-        arc, allocations = allocate_patches(patch, self.arcs, self.links, gp)
+        arc, allocations = allocate_with_weights(patch, self.patch_to_arc, self.arcs)
         return {
             "gp": gp.rename(columns={"unit": "gp_id", **PUBLIC_CHANNELS}),
             "patch": patch.rename(columns=PUBLIC_CHANNELS),

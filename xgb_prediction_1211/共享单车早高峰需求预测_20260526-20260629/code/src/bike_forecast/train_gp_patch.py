@@ -19,7 +19,7 @@ from .features import CHANNELS, RainTable
 from .gp_patch import (
     FLOORED_PROFILE, GPPatchModel, LEGACY, PROFILE, TREE, fit_legacy, fit_profile, fit_tree,
 )
-from .patch_arc import validate_mappings
+from .patch_arc import transfer_weights, validate_mappings
 from .train_gp import forward_folds
 
 KEY = ["unit", "date", "slot"]
@@ -166,6 +166,7 @@ def evaluate(
 
 def fit_selected(
     panels: dict[str, pd.DataFrame], choices: dict, inputs: TrainingInputs, rain: RainTable,
+    weights: pd.DataFrame | None = None,
 ) -> GPPatchModel:
     fitted = {}
     for name, panel in panels.items():
@@ -183,8 +184,10 @@ def fit_selected(
                 elif kind == LEGACY:
                     model = fit_tree(panel, channel, model, rain.slot_flag(panel.date, panel.slot))
             fitted[name][channel] = model
+    if weights is None:
+        weights = transfer_weights(panels["gp"], inputs.arcs, inputs.links)
     return GPPatchModel(
-        fitted["gp"], fitted["patch"], inputs.arcs, inputs.links,
+        fitted["gp"], fitted["patch"], inputs.arcs, inputs.links, weights,
         rain if any(LEGACY in kinds.values() for kinds in choices.values()) else None,
         len(inputs.days), inputs.days[-1].date().isoformat(),
     )

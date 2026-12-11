@@ -129,6 +129,53 @@ def allocate_patches(
     return output, rows
 
 
+def transfer_weights(
+    gp_history: pd.DataFrame, arcs: pd.DataFrame, links: pd.DataFrame,
+) -> pd.DataFrame:
+    """Precompute one fixed Patch->Arc weight matrix from historical GP flows.
+
+    The coefficient is the same one `allocate_patches` uses: an arc scores
+    ``departures[from_gp] / n_outgoing[from_gp] - arrivals[to_gp] / n_incoming[to_gp]``,
+    negative scores are clipped to zero, and a Patch's demand is shared across its
+    arcs in proportion to those clipped scores (equal shares when all are zero).
+    The only substitution is that the GP flows are the mean over the training
+    window instead of a single day's forecast, so the weights are fixed, can be
+    written into the model, and are reused by every prediction.
+    """
+    outgoing = arcs.groupby("from_gp").size()
+    incoming = arcs.groupby("to_gp").size()
+    means = gp_history.groupby("unit")[list(CHANNELS)].mean()
+    scores = arcs[ENDPOINTS].copy()
+    scores["score"] = (scores.from_gp.map(means["departures"]) / scores.from_gp.map(outgoing)
+                       - scores.to_gp.map(means["arrivals"]) / scores.to_gp.map(incoming))
+    if scores.score.isna().any():
+        raise ValueError("The GP history does not cover every arc endpoint.")
+    rows = links[["patch_id", "arc_id"]].merge(
+        scores[["arc_id", "score"]], on="arc_id", validate="many_to_one",
+    )
+    score = rows.score.clip(lower=0)
+    groups = score.groupby(rows.patch_id)
+    mass = groups.transform("sum")
+    rows["weight"] = (score / mass.where(mass.gt(0))).where(mass.gt(0), 1 / groups.transform("size"))
+    return rows[["patch_id", "arc_id", "weight"]].reset_index(drop=True)
+
+
+def allocate_with_weights(
+    patches: pd.DataFrame, weights: pd.DataFrame, arcs: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Aggregate Patch demand to Arcs in one step with the fixed weight matrix."""
+    rows = patches.merge(weights, on="patch_id")
+    rows["allocated_departures"] = rows.departures * rows.weight
+    rows["allocated_arrivals"] = rows.arrivals * rows.weight
+    net = rows.allocated_arrivals - rows.allocated_departures
+    counts = rows.assign(arrival=net).groupby(ARC_KEY, as_index=False).arrival.sum()
+    times = patches[PERIOD].drop_duplicates()
+    output = arcs[ENDPOINTS].merge(times, how="cross")
+    output = output.merge(counts, on=ARC_KEY, how="left", validate="one_to_one")
+    output["arrival"] = output.arrival.fillna(0)
+    return output, rows
+
+
 def forecast_arcs(state: dict, gp: pd.DataFrame) -> pd.DataFrame:
     patches = forecast_patches(state, pd.DatetimeIndex(sorted(gp.date.unique())))
     result, _ = allocate_patches(
