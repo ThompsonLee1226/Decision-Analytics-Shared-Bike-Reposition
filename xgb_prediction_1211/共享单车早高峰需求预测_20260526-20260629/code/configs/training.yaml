@@ -1,0 +1,9 @@
+days:
+  start: "2026-03-02"
+  end: "2026-05-22"
+
+source:
+  counts: "../data/training/cell_slot_counts_sparse.csv.gz"
+  gp_membership: "../data/training/gp_membership.csv"
+  arcs: "../data/training/arc_patch.zip"
+  weather: "../data/training/weather_hourly.csv"
