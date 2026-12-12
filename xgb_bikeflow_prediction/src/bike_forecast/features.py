@@ -14,7 +14,7 @@ OFFSET_FLOOR = 1e-3
 MIN_FIT_DAYS = 4
 TREND_POWER = 2.0
 RIDGE_KAPPA = 1.0
-GP_FEATURES = ("slot", "is_raining")
+GP_FEATURES = ("slot", "rain_level")
 
 
 class PoissonTrend:
@@ -336,45 +336,46 @@ class PoissonTrend:
         return out
 
 
+def rain_level(mm):
+    """Classify non-negative hourly precipitation in millimetres."""
+    return np.asarray(mm > 0, dtype=int) + (mm >= 2.5)
+
+
 class RainTable:
-    """Hourly precipitation converted to a flag for each half-hour start."""
+    """Hourly precipitation converted to a level for each half-hour start."""
 
     def __init__(self) -> None:
-        self.hourly: pd.DataFrame | None = None
+        self.hourly: pd.Series | None = None
 
     def fit(self, path: str | Path) -> "RainTable":
-        w = pd.read_csv(path, parse_dates=["time"])
+        w = pd.read_csv(path)
         col = "precipitation" if "precipitation" in w.columns else "rain"
-        self.hourly = pd.DataFrame({"time": w["time"].dt.floor("h"),
-                                    "rain": (w[col].to_numpy(float) > 0).astype("int8")})
+        if "time" not in w or col not in w:
+            raise ValueError(f"{path}: weather requires time and precipitation or rain.")
+        mm = w[col].to_numpy(float)
+        hour = cal.beijing_time(w["time"]).dt.floor("h")
+        if hour.isna().any() or not np.isfinite(mm).all() or (mm < 0).any():
+            raise ValueError(f"{path}: invalid hourly timestamp or precipitation.")
+        self.hourly = pd.DataFrame({"time": hour, "rain": rain_level(mm)})
         self.hourly = self.hourly.groupby("time").rain.max()
         return self
 
     def lookup(self, times) -> np.ndarray:
-        """Look up precipitation in the previous completed hour."""
+        """Look up the Open-Meteo ending hour for each slot start."""
         if self.hourly is None:
             raise ValueError("Load or fit the hourly weather table before use.")
-        stamps = pd.DatetimeIndex(times).floor("h")
+        stamps = pd.DatetimeIndex(times).floor("h") + pd.Timedelta(hours=1)
         values = self.hourly.reindex(stamps)
         missing = values.index[values.isna()]
         if len(missing):
             shown = ", ".join(str(t) for t in missing[:5])
             raise KeyError(
                 f"weather table has no row for {len(missing)} requested hour(s), "
-                f"e.g. {shown}; fill the weather file or drop `is_raining`")
-        return values.to_numpy(dtype=float)
+                f"e.g. {shown}; fill the weather file or drop `rain_level`")
+        return values.to_numpy(dtype=int)
 
     def slot_flag(self, dates: pd.Series, slots: pd.Series) -> np.ndarray:
-        """Rain in the last hour that closed before the slot starts.
-
-        Open-Meteo's hourly value at `t` is the total over the hour *ending* at
-        `t`, so flooring the slot's start time to the hour reads the hour that
-        just finished -- no extra lag is needed, and adding one would silently
-        reach an hour further back on the slots that start on the hour.
-
-        Averaging two hours of rainfall would invent a rate that was never
-        measured, and a flag cannot be averaged at all.
-        """
+        """Rain in the clock hour containing the half-hour slot."""
         return self.lookup(cal.slot_start(dates, slots))
 
     def state(self) -> dict:
@@ -384,10 +385,10 @@ class RainTable:
 
     @classmethod
     def from_state(cls, state: dict) -> "RainTable":
-        """Rebuild the hour->flag series a saved model was trained against."""
+        """Rebuild the hour->level series a saved model was trained against."""
         hourly = state.get("hourly") or {}
         if not hourly:
-            raise ValueError("saved rain state carries no hourly flags")
+            raise ValueError("saved rain state carries no hourly levels")
         out = cls()
         out.hourly = pd.Series({pd.Timestamp(k): int(v) for k, v in hourly.items()}
                                ).sort_index()
@@ -399,7 +400,7 @@ def fit_daily_trend(y: pd.Series, exposure: pd.Series) -> PoissonTrend:
 
 
 def gp_features(slots: pd.Series, rain: np.ndarray) -> pd.DataFrame:
-    return pd.DataFrame({"slot": slots.to_numpy(float), "is_raining": rain})
+    return pd.DataFrame({"slot": slots.to_numpy(float), "rain_level": rain})
 
 
 def gp_margin(dates: pd.Series, offset: np.ndarray, trend: PoissonTrend) -> np.ndarray:

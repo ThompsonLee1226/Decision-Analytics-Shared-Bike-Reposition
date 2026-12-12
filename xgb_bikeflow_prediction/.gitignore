@@ -3,6 +3,9 @@
 /docs/arcs/
 /docs/gp_arc_viz/
 /forecast.json
+*实验_降雨量特征*/
+*precipitation_mm*
+*.zip
 
 /.claude/
 .pytest_cache/

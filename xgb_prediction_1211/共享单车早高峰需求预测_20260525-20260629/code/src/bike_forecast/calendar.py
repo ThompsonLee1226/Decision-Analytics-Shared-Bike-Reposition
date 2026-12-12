@@ -1,35 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""
-bike_forecast/calendar.py
-===============
-The study calendar: 57 working days, 8 half-hour slots.
-
-Weekdays only
--------------
-The panel keeps **working days and nothing else**.  Weekends and statutory
-holidays are dropped, not labelled, because the decision this model feeds --
-how many bikes to move before the morning peak -- is made on working days, and
-keeping two day types in a 57-day window buys a second regime at the cost of
-half the sample.  That is a deliberate narrowing: the model says nothing about
-Saturdays, and `docs`/README state it rather than leaving a reader to infer it.
-
-A working day here is the HW7 package's own definition, and it is not
-`Mon-Fri`:
-
-    Mon-Fri, minus the four weekday statutory holidays,
-    plus one make-up Saturday (调休).
-
-That comes to exactly 57 days on 2026-03-02..2026-05-22, which is the window
-`GP逐日半小时借还量.csv` covers.  The makeup Saturday is real demand on a
-weekday rhythm and dropping it would lose a day that behaves like a Friday.
-
-Why the slots are a fixed list
-------------------------------
-The horizon is 06:30-10:30, eight half-hours, and the HW7 package already
-aggregates on exactly that grid.  `SLOTS` is stored rather than computed so a
-reader can compare it against `GP半小时借还量.csv`'s `slot` column by eye.
-"""
+"""Beijing operating calendar and the eight half-hour slots from 06:30 to 10:30."""
 
 from __future__ import annotations
 
@@ -39,6 +10,7 @@ import pandas as pd
 HOLIDAYS = (
     "2026-04-04", "2026-04-05", "2026-04-06",
     "2026-05-01", "2026-05-02", "2026-05-03", "2026-05-04", "2026-05-05",
+    "2026-06-19",
 )
 #: 调休 — a Saturday that runs on a working-day rhythm.
 MAKEUP = ("2026-05-09",)
@@ -52,6 +24,21 @@ HORIZON_END_MIN = 10 * 60 + 30
 SLOT_MINUTES = 30
 
 N_SLOTS = len(SLOTS)
+
+
+def beijing_time(values: pd.Series) -> pd.Series:
+    """Read naive timestamps as Beijing time and convert timezone-aware timestamps."""
+    if isinstance(values.dtype, pd.DatetimeTZDtype):
+        return values.dt.tz_convert("Asia/Shanghai").dt.tz_localize(None)
+    unique = values.dropna().unique()
+    aware = values.isin([value for value in unique if pd.Timestamp(value).tzinfo is not None])
+    if not aware.any():
+        return pd.to_datetime(values, format="mixed")
+    local = pd.Series(pd.NaT, index=values.index, dtype="datetime64[ns]")
+    local.loc[~aware] = pd.to_datetime(values[~aware], format="mixed")
+    zoned = pd.to_datetime(values[aware], format="mixed", utc=True)
+    local.loc[aware] = zoned.dt.tz_convert("Asia/Shanghai").dt.tz_localize(None)
+    return local
 
 
 def slot_of(minutes: pd.Series) -> pd.Series:

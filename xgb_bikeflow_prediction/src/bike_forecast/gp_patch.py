@@ -15,10 +15,10 @@ from . import calendar as cal
 from .features import (
     CHANNELS, OFFSET_FLOOR, PoissonTrend, RainTable, fit_daily_trend, gp_features, gp_margin,
 )
-from .patch_arc import ENDPOINTS, allocate_patches
+from .patch_arc import ENDPOINTS, allocate_with_slot_weights, validate_arcs, validate_slot_weights
 from .train_gp import PARAMS, fit_channel
 
-FORMAT = "bike_forecast_gp_patch_v1"
+FORMAT = "bike_forecast_gp_patch_v2"
 PROFILE = "profile"
 FLOORED_PROFILE = "floored_profile"
 TREE = "point_tree"
@@ -48,7 +48,7 @@ class PointChannel:
             return np.maximum(baseline, OFFSET_FLOOR) if self.kind == FLOORED_PROFILE else baseline
         if self.kind == LEGACY:
             if rain is None:
-                raise ValueError("This channel requires precipitation flags.")
+                raise ValueError("This channel requires precipitation levels.")
             matrix = gp_features(frame.slot, rain)
         else:
             matrix = point_features(frame, means)
@@ -70,6 +70,9 @@ class PointChannel:
     @classmethod
     def from_state(cls, state: dict) -> PointChannel:
         means = pd.DataFrame(state["means"], columns=["unit", "slot", "value"])
+        if not means.slot.isin(range(cal.N_SLOTS)).all():
+            raise ValueError("GP/Patch mean slots must be 0 through 7.")
+        profile = means.set_index(["unit", "slot"], verify_integrity=True)["value"]
         kind = state["kind"]
         booster = None
         if kind in (TREE, LEGACY):
@@ -77,8 +80,7 @@ class PointChannel:
             booster.load_model(bytearray(json.dumps(state["booster"]).encode()))
         elif kind not in (PROFILE, FLOORED_PROFILE) or state["booster"] is not None:
             raise ValueError(f"Invalid GP/Patch channel kind: {kind!r}")
-        return cls(kind, means.set_index(["unit", "slot"], verify_integrity=True).value,
-                   PoissonTrend.from_state(state["trend"]), booster)
+        return cls(kind, profile, PoissonTrend.from_state(state["trend"]), booster)
 
 
 def fit_profile(train: pd.DataFrame, channel: str) -> PointChannel:
@@ -112,6 +114,8 @@ class GPPatchModel:
     patch: dict[str, PointChannel]
     arcs: pd.DataFrame
     links: pd.DataFrame
+    patch_to_arc_by_slot: np.ndarray
+    weights_trained_until: str
     rain: RainTable | None
     training_days: int
     trained_until: str
@@ -123,6 +127,8 @@ class GPPatchModel:
             "patch": {channel: model.state() for channel, model in self.patch.items()},
             "arcs": self.arcs[ENDPOINTS].to_dict("records"),
             "links": self.links[["patch_id", "arc_id"]].to_dict("records"),
+            "patch_to_arc_by_slot": self.patch_to_arc_by_slot.tolist(),
+            "weights_trained_until": self.weights_trained_until,
             "rain": None if self.rain is None else self.rain.state(),
             "training_days": self.training_days,
             "trained_until": self.trained_until,
@@ -136,43 +142,49 @@ class GPPatchModel:
         gp = {channel: PointChannel.from_state(state["gp"][channel]) for channel in CHANNELS}
         patch = {channel: PointChannel.from_state(state["patch"][channel]) for channel in CHANNELS}
         arcs = pd.DataFrame(state["arcs"], columns=ENDPOINTS)
+        validate_arcs(arcs)
         links = pd.DataFrame(state["links"], columns=["patch_id", "arc_id"])
+        weights = validate_slot_weights(links, state["patch_to_arc_by_slot"])
+        cutoff = state["weights_trained_until"]
+        if date.fromisoformat(cutoff) > date.fromisoformat(state["trained_until"]):
+            raise ValueError(f"{path}: invalid weights_trained_until")
         patch_ids = set(patch[CHANNELS[0]].means.index.get_level_values("unit"))
-        if (set(links.patch_id) != patch_ids or links.duplicated().any()
-                or not set(links.arc_id) <= set(arcs.arc_id) or arcs.arc_id.duplicated().any()):
+        if set(links.patch_id) != patch_ids or not set(links.arc_id) <= set(arcs.arc_id):
             raise ValueError(f"{path}: invalid or incomplete Arc–Patch mapping")
         rain = None if state["rain"] is None else RainTable.from_state(state["rain"])
-        return cls(gp, patch, arcs, links, rain, state["training_days"], state["trained_until"])
+        return cls(gp, patch, arcs, links, weights, cutoff, rain,
+                   state["training_days"], state["trained_until"])
 
     def predict_day(
-        self, day: date, rain_flags: list[int] | None = None,
+        self, day: date, rain_levels: list[int] | None = None,
     ) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
         gp = morning(self.gp, day)
         patch = morning(self.patch, day)
         gp_rain = patch_rain = None
         if self.rain is not None:
             slots = pd.Series(range(cal.N_SLOTS))
-            if rain_flags is None:
+            if rain_levels is None:
                 try:
-                    flags = self.rain.slot_flag(pd.Series(pd.Timestamp(day), index=slots.index), slots)
+                    levels = self.rain.slot_flag(pd.Series(pd.Timestamp(day), index=slots.index), slots)
                 except KeyError as exc:
                     raise ValueError(
-                        f"No saved weather for {day}. Supply eight 0/1 flags via --is-raining."
+                        f"No saved weather for {day}. Supply eight 0/1/2 levels via --rain-level."
                     ) from exc
             else:
-                flags = np.asarray(rain_flags, dtype=float)
-                if flags.shape != (cal.N_SLOTS,) or not np.isin(flags, [0, 1]).all():
-                    raise ValueError("Supply eight 0/1 flags in chronological order via --is-raining.")
-            gp_rain = flags[gp.slot.to_numpy()]
-            patch_rain = flags[patch.slot.to_numpy()]
+                levels = np.asarray(rain_levels)
+                if levels.shape != (cal.N_SLOTS,) or levels.dtype.kind not in "iu" or not np.isin(levels, [0, 1, 2]).all():
+                    raise ValueError("Supply eight 0/1/2 levels in chronological order via --rain-level.")
+            gp_rain = levels[gp.slot.to_numpy()]
+            patch_rain = levels[patch.slot.to_numpy()]
         for channel in CHANNELS:
             gp[channel] = self.gp[channel].predict(gp, gp_rain)
             patch[channel] = self.patch[channel].predict(patch, patch_rain)
         patch = patch.rename(columns={"unit": "patch_id"})
-        arc, allocations = allocate_patches(patch, self.arcs, self.links, gp)
+        arc, allocations = allocate_with_slot_weights(
+            patch, self.arcs, self.links, self.patch_to_arc_by_slot,
+        )
         return {
             "gp": gp.rename(columns={"unit": "gp_id", **PUBLIC_CHANNELS}),
-            "patch": patch.rename(columns=PUBLIC_CHANNELS),
             "arc": arc,
         }, allocations
 

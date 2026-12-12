@@ -22,11 +22,15 @@ ENDPOINTS = ["arc_id", "from_gp", "to_gp"]
 GRID_COLUMNS = [*GRID_KEY, "patch_id", *CHANNELS]
 
 
-def validate_mappings(arcs: pd.DataFrame, cells: pd.DataFrame, links: pd.DataFrame) -> None:
+def validate_arcs(arcs: pd.DataFrame) -> None:
     if arcs[ENDPOINTS].isna().any().any() or arcs.arc_id.duplicated().any():
         raise ValueError("Directed arcs must have distinct IDs and populated endpoints.")
     if arcs.from_gp.eq(arcs.to_gp).any():
         raise ValueError("A directed arc cannot join a GP to itself.")
+
+
+def validate_mappings(arcs: pd.DataFrame, cells: pd.DataFrame, links: pd.DataFrame) -> None:
+    validate_arcs(arcs)
     if cells.isna().any().any() or cells.geohash8.duplicated().any():
         raise ValueError("A grid must belong to exactly one patch.")
     if links.isna().any().any() or links.duplicated().any():
@@ -126,6 +130,64 @@ def allocate_patches(
     counts = rows.assign(arrival=net).groupby(ARC_KEY, as_index=False).arrival.sum()
     output = output.merge(counts, on=ARC_KEY, how="left", validate="one_to_one")
     output["arrival"] = output.arrival.fillna(0)
+    return output, rows
+
+
+def validate_slot_weights(links: pd.DataFrame, slot_weights: np.ndarray) -> np.ndarray:
+    """Validate the eight rows in the supplied link order and return float64 weights."""
+    weights = np.asarray(slot_weights)
+    if links.empty or weights.shape != (cal.N_SLOTS, len(links)) or weights.dtype.kind not in "fiu":
+        raise ValueError(f"Expected a numeric Patch–Arc matrix of shape ({cal.N_SLOTS}, {len(links)}).")
+    weights = weights.astype(np.float64, copy=False)
+    if not np.isfinite(weights).all() or (weights < 0).any():
+        raise ValueError("Patch–Arc weights must be finite and nonnegative.")
+    totals = pd.DataFrame(weights.T).groupby(links.patch_id.to_numpy()).sum()
+    if not np.allclose(totals, 1.0, rtol=0.0, atol=1e-12):
+        raise ValueError("Patch–Arc weights must sum to one for every (slot, patch_id).")
+    return weights
+
+
+def transfer_weights_by_slot(
+    gp_panel: pd.DataFrame, arcs: pd.DataFrame, links: pd.DataFrame,
+) -> np.ndarray:
+    """Freeze each slot's transfer from unmodified historical GP means, in link order."""
+    means = gp_panel.groupby(["unit", "slot"])[list(CHANNELS)].mean()
+    # Degrees are computed on the entire directed network, including arcs with no Patch.
+    linked = arcs.set_index("arc_id", verify_integrity=True).reindex(links.arc_id)
+    slots = range(cal.N_SLOTS)
+    departures = means.departures.unstack().reindex(index=linked.from_gp, columns=slots)
+    arrivals = means.arrivals.unstack().reindex(index=linked.to_gp, columns=slots)
+    out_degree = linked.from_gp.map(arcs.from_gp.value_counts()).to_numpy()[:, None]
+    in_degree = linked.to_gp.map(arcs.to_gp.value_counts()).to_numpy()[:, None]
+    raw = departures.to_numpy() / out_degree - arrivals.to_numpy() / in_degree
+    if not np.isfinite(raw).all():
+        raise ValueError("GP history must cover both endpoints of each linked arc in every slot.")
+    scores = pd.DataFrame(np.maximum(raw, 0.0))
+    groups = scores.groupby(links.patch_id.to_numpy())
+    mass = groups.transform("sum").to_numpy()
+    equal = 1.0 / groups[0].transform("size").to_numpy()[:, None]
+    weights = np.divide(scores.to_numpy(), mass, where=mass > 0,
+                        out=np.broadcast_to(equal, mass.shape).copy())
+    return validate_slot_weights(links, weights.T)
+
+
+def allocate_with_slot_weights(
+    patches: pd.DataFrame, arcs: pd.DataFrame, links: pd.DataFrame, slot_weights: np.ndarray,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Allocate departures and arrivals by local slot, retaining unserved arcs at zero."""
+    weights = validate_slot_weights(links, slot_weights)
+    if not patches.slot.isin(range(cal.N_SLOTS)).all():
+        raise ValueError("Patch slots must be covered by the weight matrix (0 through 7).")
+    rows = patches.merge(links[["patch_id", "arc_id"]].assign(link_pos=np.arange(len(links))),
+                         on="patch_id", how="left")
+    rows["weight"] = weights[rows.slot.to_numpy(dtype=int), rows.pop("link_pos").to_numpy()]
+    rows["allocated_departures"] = rows.departures * rows.weight
+    rows["allocated_arrivals"] = rows.arrivals * rows.weight
+    net = (rows.arrivals - rows.departures) * rows.weight
+    counts = rows.assign(arrival=net).groupby(ARC_KEY, as_index=False).arrival.sum()
+    output = arcs[ENDPOINTS].merge(patches[PERIOD].drop_duplicates(), how="cross")
+    output = output.merge(counts, on=ARC_KEY, how="left", validate="one_to_one")
+    output["arrival"] = output.arrival.fillna(0.0)
     return output, rows
 
 

@@ -51,22 +51,22 @@ def load_gp_model(path: Path) -> dict:
     return state
 
 
-def forecast_gp(model: dict, day: date, rain_flags: list[int] | None = None) -> pd.DataFrame:
+def forecast_gp(model: dict, day: date, rain_levels: list[int] | None = None) -> pd.DataFrame:
     """Apply the saved GP baselines, trends and boosters to a full morning."""
     frame = pd.MultiIndex.from_product(
         [sorted(model["units"]), [pd.Timestamp(day)], range(cal.N_SLOTS)],
         names=["unit", "date", "slot"],
     ).to_frame(index=False)
-    if rain_flags is None:
+    if rain_levels is None:
         try:
             rain = model["rain"].slot_flag(frame.date, frame.slot)
         except KeyError as exc:
-            raise ValueError(f"No saved weather for {day}. Supply eight 0/1 flags via --is-raining.") from exc
+            raise ValueError(f"No saved weather for {day}. Supply eight 0/1/2 levels via --rain-level.") from exc
     else:
-        flags = np.asarray(rain_flags, dtype=float)
-        if flags.shape != (cal.N_SLOTS,) or not np.isin(flags, [0, 1]).all():
-            raise ValueError("Supply eight 0/1 flags in chronological order via --is-raining.")
-        rain = flags[frame.slot.to_numpy()]
+        levels = np.asarray(rain_levels)
+        if levels.shape != (cal.N_SLOTS,) or levels.dtype.kind not in "iu" or not np.isin(levels, [0, 1, 2]).all():
+            raise ValueError("Supply eight 0/1/2 levels in chronological order via --rain-level.")
+        rain = levels[frame.slot.to_numpy()]
     features = gp_features(frame.slot, rain)
     key = pd.MultiIndex.from_frame(frame[["unit", "slot"]])
     for channel in CHANNELS:
@@ -78,9 +78,9 @@ def forecast_gp(model: dict, day: date, rain_flags: list[int] | None = None) -> 
 
 
 def predict_day(
-    day: date, rain_flags: list[int] | None = None, models: Path = ROOT / "models",
+    day: date, rain_levels: list[int] | None = None, models: Path = ROOT / "models",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    gp = forecast_gp(load_gp_model(models / "gp.json"), day, rain_flags)
+    gp = forecast_gp(load_gp_model(models / "gp.json"), day, rain_levels)
     arc = forecast_arcs(load_arc_model(models / "arc.json"), gp)
     gp = gp.rename(columns={"unit": "gp_id", "departures": "departure", "arrivals": "arrival"})
     return gp, arc
@@ -93,20 +93,20 @@ def records(frame: pd.DataFrame) -> list[dict]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--date", type=date.fromisoformat, required=True)
-    parser.add_argument("--is-raining", type=int, choices=[0, 1], nargs=cal.N_SLOTS,
-                        metavar="FLAG", help="eight precipitation flags, from 06:30 to 10:00")
-    model = parser.add_mutually_exclusive_group()
+    parser.add_argument("--rain-level", type=int, choices=[0, 1, 2], nargs=cal.N_SLOTS,
+                        metavar="LEVEL", help="eight precipitation levels, from 06:30 to 10:00")
+    model = parser.add_mutually_exclusive_group(required=True)
     model.add_argument("--models", type=Path, help="directory containing the legacy GP and Arc models")
-    model.add_argument("--gp-patch-model", type=Path, default=ROOT / "models/gp_patch.json",
+    model.add_argument("--gp-patch-model", type=Path,
                        help="saved GP/Patch model")
     args = parser.parse_args()
     try:
         if args.models is not None:
-            gp, arc = predict_day(args.date, args.is_raining, args.models)
+            gp, arc = predict_day(args.date, args.rain_level, args.models)
             frames = {"gp": gp, "arc": arc}
         else:
             frames, _ = GPPatchModel.load(args.gp_patch_model).predict_day(
-                args.date, args.is_raining,
+                args.date, args.rain_level,
             )
     except ValueError as exc:
         parser.error(str(exc))

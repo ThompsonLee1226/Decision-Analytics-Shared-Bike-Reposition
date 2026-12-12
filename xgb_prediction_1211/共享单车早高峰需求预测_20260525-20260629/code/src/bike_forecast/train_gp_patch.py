@@ -19,7 +19,7 @@ from .features import CHANNELS, RainTable
 from .gp_patch import (
     FLOORED_PROFILE, GPPatchModel, LEGACY, PROFILE, TREE, fit_legacy, fit_profile, fit_tree,
 )
-from .patch_arc import transfer_weights, validate_mappings
+from .patch_arc import transfer_weights_by_slot, validate_mappings, validate_slot_weights
 from .train_gp import forward_folds
 
 KEY = ["unit", "date", "slot"]
@@ -166,8 +166,15 @@ def evaluate(
 
 def fit_selected(
     panels: dict[str, pd.DataFrame], choices: dict, inputs: TrainingInputs, rain: RainTable,
-    weights: pd.DataFrame | None = None,
+    patch_to_arc_by_slot: np.ndarray | None = None, weights_trained_until: str | None = None,
 ) -> GPPatchModel:
+    if (patch_to_arc_by_slot is None) != (weights_trained_until is None):
+        raise ValueError("Provide both the fixed slot weights and their training cutoff.")
+    if patch_to_arc_by_slot is None:
+        patch_to_arc_by_slot = transfer_weights_by_slot(panels["gp"], inputs.arcs, inputs.links)
+        weights_trained_until = inputs.days[-1].date().isoformat()
+    else:
+        patch_to_arc_by_slot = validate_slot_weights(inputs.links, patch_to_arc_by_slot)
     fitted = {}
     for name, panel in panels.items():
         fitted[name] = {}
@@ -184,10 +191,9 @@ def fit_selected(
                 elif kind == LEGACY:
                     model = fit_tree(panel, channel, model, rain.slot_flag(panel.date, panel.slot))
             fitted[name][channel] = model
-    if weights is None:
-        weights = transfer_weights(panels["gp"], inputs.arcs, inputs.links)
     return GPPatchModel(
-        fitted["gp"], fitted["patch"], inputs.arcs, inputs.links, weights,
+        fitted["gp"], fitted["patch"], inputs.arcs, inputs.links, patch_to_arc_by_slot,
+        weights_trained_until,
         rain if any(LEGACY in kinds.values() for kinds in choices.values()) else None,
         len(inputs.days), inputs.days[-1].date().isoformat(),
     )
