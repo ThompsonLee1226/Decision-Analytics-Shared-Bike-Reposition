@@ -1,0 +1,55 @@
+# Strict 7D CEM. All paths are relative to this YAML.
+sim:
+  config: ../../sim_cfa/configs/default.yaml
+  oof_csv: ../../sim_cfa/outputs/gp_oof_predictions.csv
+  use_oof: true
+  mode: poisson_mc
+  workers: 16
+
+folds:
+  fold2: ["2026-04-13", "2026-04-30"]
+  fold3: ["2026-05-06", "2026-05-22"]
+
+param_space:
+  track: standard_7d
+  tau_n: null
+  gp_weight_mode: uniform
+  hub_weight: 1.0
+  hub_gp: GP01
+
+training:
+  train_fold: fold2
+  resample_each_episode: true
+  episodes_per_batch: 3  # Three draws with replacement from the replication pool.
+  train_reps: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  total_episodes: 1920
+  log_every: 20
+  seed: 0
+
+reward:
+  lift_weight: 1.0
+  travel_weight: 0.0
+  wait_weight: 0.0
+  service_rate_weight: 0.0
+  normalize: false
+
+agent:
+  name: cem
+  cem:
+    population_size: 48
+    elite_frac: 0.25
+    init_std: 0.35
+    min_std: 0.02
+    extra_std: 0.0
+  random:
+    seed: null
+
+evaluation:
+  test_fold: fold3
+  test_reps: 30
+  audit_insample: true
+  compare_yamls:
+    - ../../sim_cfa/configs/tuned_7d.yaml
+    - ../../sim_cfa/configs/tuned_7d_deep.yaml
+  out_dir: ../outputs
+  tag: rl_7d_deep

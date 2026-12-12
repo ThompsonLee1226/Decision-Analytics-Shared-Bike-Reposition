@@ -66,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-route", action="store_true", help="Skip the single-day route player")
     p.add_argument("--no-dashboard", action="store_true", help="Skip the 57-day dashboard")
     p.add_argument("--video", action="store_true", help="Also render the MP4 (needs opencv-python)")
+    p.add_argument("--skip-keyframes", action="store_true", help="Leave existing keyframe PNGs untouched")
     args = p.parse_args(argv)
 
     cfg = load_rl_config(args.config)
@@ -101,6 +102,8 @@ def main(argv: list[str] | None = None) -> int:
         ]
         if not args.video:
             cmd.append("--skip-mp4")
+        if args.skip_keyframes:
+            cmd.append("--skip-keyframes")
         _run(cmd)
 
     if not args.no_dashboard:
