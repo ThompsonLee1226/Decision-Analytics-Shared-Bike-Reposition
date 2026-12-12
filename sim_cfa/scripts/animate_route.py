@@ -1,25 +1,29 @@
 """Render a representative-day rolling CFA route animation (MP4 video + interactive HTML5 player).
 
-Uses real Zhongguancun road polylines from 06_Path道路顶点有序表.csv so the dispatch truck glides
-smoothly along actual streets between GPs while displaying live GP inventory, 5-state operational
-regimes, statistical state indicators (fill ratio, TTS, imbalance, shortage U), vehicle load,
-cumulative CFA vs NRP lift, and step-by-step decision telemetry.
+The replay follows the Zhongguancun road polylines and compares cumulative served and unmet
+demand against the same day without dispatch. Station inventories, alerts and the urgency
+ranking update at the simulation bin boundaries.
 """
 
 from __future__ import annotations
 
 import argparse
-from dataclasses import replace
+from contextlib import ExitStack
+from dataclasses import asdict, replace
 import io
 import json
 import math
 from pathlib import Path
 import sys
 import time
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+import warnings
 import zipfile
 
 import numpy as np
 import pandas as pd
+
+sys.dont_write_bytecode = True
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 SRC_DIR = ROOT_DIR / "src"
@@ -29,10 +33,10 @@ if str(SRC_DIR) not in sys.path:
 from sim_cfa.config import SimulationConfig, load_config  # noqa: E402
 from sim_cfa.data import DEPOT_IDX, Dataset, decode_zip_name, load_dataset  # noqa: E402
 from sim_cfa.diagnostics import (  # noqa: E402
+    REGIME_BALANCED,
     REGIME_CRITICAL,
     REGIME_LABELS_ZH,
     REGIME_STOCKOUT,
-    REGIME_SURPLUS,
     REGIME_WATCH_HUB,
     compute_gp_state_panel,
 )
@@ -46,6 +50,13 @@ OUT_DIR = ROOT_DIR / "outputs"
 DEFAULT_DATE = "2026-04-21"
 
 REGIME_HEX = ("#38bdf8", "#22c55e", "#a855f7", "#f97316", "#ef4444")
+
+
+def _visible_regimes(config: SimulationConfig) -> list[int]:
+    regimes = list(range(REGIME_STOCKOUT, REGIME_BALANCED - 1, -1))
+    if config.cfa.gamma_prepos == 0:
+        regimes.remove(REGIME_WATCH_HUB)
+    return regimes
 
 
 def _load_geometry(
@@ -105,6 +116,18 @@ def _round_nullable(arr: np.ndarray, decimals: int) -> list[list[float | None]]:
     ]
 
 
+class _ReplayEnvironment(Environment):
+    """Keep the road inventories observed on arrival during the most recent action."""
+
+    def step(self, state, action):
+        self.arrival_inventory: dict[float, np.ndarray] = {}
+        return super().step(state, action)
+
+    def _advance_to(self, target_time: float) -> None:
+        super()._advance_to(target_time)
+        self.arrival_inventory.setdefault(target_time, self.path_inv.copy())
+
+
 def _simulate_detailed_day(
     dataset: Dataset,
     date_str: str,
@@ -133,7 +156,7 @@ def _simulate_detailed_day(
 
     # CFA via first-class Environment(..., record_bins=True) plus smooth motion sub-segments
     cfa_pol = RollingCFAPolicy(dataset, ops, cfg_h.depot, cfg_h.cfa)
-    env = Environment(dataset=dataset, realization=real, config=cfg_h, record_bins=True)
+    env = _ReplayEnvironment(dataset=dataset, realization=real, config=cfg_h, record_bins=True)
     state = env.initial_state()
     segments: list[dict] = []
     steps_log: list[dict] = []
@@ -146,7 +169,6 @@ def _simulate_detailed_day(
         from_gp = "DEPOT" if state.location == DEPOT_IDX else dataset.gp_ids[state.location]
         to_gp = "DEPOT" if action.x_d == DEPOT_IDX else dataset.gp_ids[action.x_d]
 
-        path_before = env.path_inv.copy()
         next_state, b_hat, travel_min = env.step(state, action)
         load1 = q_cap - next_state.empty_slots
 
@@ -161,7 +183,7 @@ def _simulate_detailed_day(
                     "path_idx": -1,
                     "load0": load0,
                     "load1": load0,
-                    "label": f"原地待命 @ {from_gp} ({ops.tau_w:.0f}m)",
+                    "label": f"待命 {from_gp}",
                 }
             )
         elif state.location == DEPOT_IDX:
@@ -184,7 +206,7 @@ def _simulate_detailed_day(
             if action.x_l != 0:
                 dur_l = ops.tau_n * abs(action.x_l)
                 kind = "load" if action.x_l > 0 else "unload"
-                verb = f"装车 +{action.x_l}" if action.x_l > 0 else f"卸车 {action.x_l}"
+                verb = "装车" if action.x_l > 0 else "卸车"
                 segments.append(
                     {
                         "epoch": state.epoch,
@@ -195,7 +217,7 @@ def _simulate_detailed_day(
                         "path_idx": -1,
                         "load0": cur_load,
                         "load1": cur_load + action.x_l,
-                        "label": f"{verb} @ {from_gp}",
+                        "label": f"{verb} {from_gp} · {abs(action.x_l)} 辆",
                     }
                 )
                 cur_t += dur_l
@@ -215,14 +237,12 @@ def _simulate_detailed_day(
                         "path_idx": int(a_idx),
                         "load0": cur_load,
                         "load1": cur_load,
-                        "label": f"行驶 {from_gp} → {to_gp} ({dataset.path_ids[a_idx]})",
+                        "label": f"行驶 {from_gp} → {to_gp}",
                     }
                 )
                 cur_t += seg_t
                 if rem_b > 0:
-                    take = min(rem_b, max(0, int(path_before[a_idx])))
-                    if a_idx == base_paths[-1]:
-                        take = rem_b
+                    take = min(rem_b, int(env.arrival_inventory[cur_t][a_idx]))
                     if take > 0:
                         dur_c = ops.tau_a * take
                         segments.append(
@@ -235,12 +255,14 @@ def _simulate_detailed_day(
                                 "path_idx": int(a_idx),
                                 "load0": cur_load,
                                 "load1": cur_load + take,
-                                "label": f"沿途收车 +{take} @ {dataset.path_ids[a_idx]}",
+                                "label": f"沿途收车 {take} 辆",
                             }
                         )
                         cur_t += dur_c
                         cur_load += take
                         rem_b -= take
+            if rem_b or not math.isclose(cur_t, next_state.time_min, abs_tol=1e-9):
+                raise RuntimeError(f"Route timing differs from simulation at epoch {state.epoch}")
 
         steps_log.append(
             {
@@ -297,11 +319,33 @@ def _simulate_detailed_day(
         "satisfied": int(nrp_metrics.satisfied_gp_demand),
         "unmet": int(nrp_metrics.unmet_gp_demand),
     }
+    for result in (cfa_res, nrp_res):
+        result["cum_sat"] = np.r_[0, result["gp_sat_bins"].sum(axis=1).cumsum()]
+        result["cum_unmet_gp"] = np.vstack(
+            [np.zeros(dataset.n_gp, dtype=int), result["gp_unmet_bins"].cumsum(axis=0)]
+        )
+        result["cum_unmet"] = result["cum_unmet_gp"].sum(axis=1)
+
+    # Rank with the full diagnostic regime and unrounded deficit; equal keys retain GP order.
+    cfa_res["top_gp"] = np.lexsort(
+        (-cfa_res["cum_unmet_gp"], -panel.shortage_u, -panel.regime), axis=1
+    )[:, :5]
+    display_regime = panel.regime.copy()
+    if config.cfa.gamma_prepos == 0:
+        # WATCH_HUB alone meets none of the current stockout, critical or surplus criteria.
+        display_regime[display_regime == REGIME_WATCH_HUB] = REGIME_BALANCED
+    cfa_res["display_regime"] = display_regime
+
+    drive_min = 0.0
+    for segment in segments:
+        segment["drive_min_before"] = drive_min
+        if segment["kind"] in ("dispatch", "drive"):
+            drive_min += segment["t1"] - segment["t0"]
     return {"date": date_str, "nrp": nrp_res, "cfa": cfa_res, "tau_u": real.tau_u}
 
 
 def _fmt_clock(t_min: float) -> str:
-    total = int(round(390 + t_min))
+    total = 390 + math.floor(t_min)
     return f"{total // 60:02d}:{total % 60:02d}"
 
 
@@ -342,7 +386,102 @@ def _sample_state_at_time(
         "epoch": seg["epoch"],
         "path_idx": seg["path_idx"],
         "label": seg["label"],
+        "drive_min": seg["drive_min_before"] + (
+            frac * (seg["t1"] - seg["t0"]) if kind in ("drive", "dispatch") else 0.0
+        ),
     }
+
+
+def _english_action(segment, step):
+    source, dest = step["from_gp"], step["to_gp"]
+    kind = segment["kind"]
+    if kind == "dispatch":
+        return f"Depot Dispatch → {dest}"
+    if kind == "wait":
+        return f"Wait {segment['t1'] - segment['t0']:g} min @ {source}"
+    if kind in ("load", "unload"):
+        return f"{kind.title()} {abs(step['x_l'])} @ {source}"
+    if kind == "collect":
+        return f"Collect {segment['load1'] - segment['load0']} en-route"
+    if kind == "drive":
+        collected = step["b_hat"]
+        return f"Move {source} → {dest}" + (f" (+{collected} en-route)" if collected else "")
+    raise ValueError(f"Unknown replay action {kind!r}")
+
+
+def _place_map_labels(ax, names, inventories, gp_xy, stock, roads, samples, legend):
+    """Reserve space for each station label, its widest stock count and moving markers."""
+    import cv2
+    from matplotlib.transforms import IdentityTransform
+
+    ax.figure.canvas.draw()
+    renderer = ax.figure.canvas.get_renderer()
+    width, height = ax.figure.canvas.get_width_height()
+    occupied = np.zeros((height, width), np.uint8)
+    label_mask = np.zeros_like(occupied)
+    centers = ax.transData.transform(gp_xy)
+    for pts, _ in roads.values():
+        pixels = np.rint(ax.transData.transform(pts)).astype(np.int32)
+        cv2.polylines(occupied, [pixels], False, 1, 5)
+    truck = ax.transData.transform([(s["x"], s["y"]) for s in samples])
+    for x, y in np.rint(np.vstack((truck, centers))).astype(int):
+        cv2.circle(occupied, (x, y), 17, 1, -1)
+    x0, y0, x1, y1 = np.rint(legend.get_window_extent(renderer).extents).astype(int)
+    occupied[y0-2:y1+3, x0-2:x1+3] = 1
+    # Prefer the nearest free location; keep each inventory with its own station ID.
+    offsets = sorted(((x, y) for x in range(-80, 81, 4) for y in range(-80, 81, 4)),
+                     key=lambda xy: (xy[0]**2 + xy[1]**2, -xy[1], abs(xy[0])))
+    for i, (name, center) in enumerate(zip(names, centers, strict=True)):
+        labels = [name]
+        if i in inventories:
+            inv = inventories[i]
+            inv.set_text(str(stock[:, i].max()))
+            labels.append(inv)
+        boxes = [artist.get_window_extent(renderer) for artist in labels]
+        w = max(box.width for box in boxes)
+        h = sum(box.height for box in boxes) + len(boxes) - 1
+        for dx, dy in offsets:
+            cx, cy = center + (dx, dy)
+            left, bottom = np.floor([cx-w/2-2, cy-h/2-2]).astype(int)
+            right, top = np.ceil([cx+w/2+2, cy+h/2+2]).astype(int)
+            if not (ax.bbox.contains(left, bottom) and ax.bbox.contains(right, top)):
+                continue
+            region = occupied[bottom:top+1, left:right+1]
+            if region.any():
+                continue
+            edge = np.clip(center, (left, bottom), (right, top))
+            connector = np.linspace(center, edge, int(np.linalg.norm(edge-center)) + 2)
+            xx, yy = np.rint(connector).astype(int).T
+            if label_mask[yy, xx].any():
+                continue
+            ax.plot([center[0], edge[0]], [center[1], edge[1]], transform=IdentityTransform(),
+                    color="#91a7bc", linestyle=":", linewidth=.8, zorder=2)
+            cv2.line(occupied, (xx[0], yy[0]), (xx[-1], yy[-1]), 1, 3)
+            region[:] = 1
+            label_mask[bottom:top+1, left:right+1] = 1
+            cursor = cy + h/2
+            for artist, box in zip(labels, boxes):
+                artist.set(transform=IdentityTransform(), x=cx, y=cursor, ha="center", va="top")
+                cursor -= box.height + 1
+            break
+        else:
+            raise ValueError(f"No clear map label position for {name.get_text()}")
+
+
+def _draw_english_frame(fig, frame_no):
+    from plot_training_slides import NON_ENGLISH, drawn_text_boxes
+
+    texts = drawn_text_boxes(fig)
+    boxes = np.array([box.extents for _, box in texts])
+    left, bottom, right, top = boxes.T
+    outside = (left < 0) | (bottom < 0) | (right > fig.bbox.width) | (top > fig.bbox.height)
+    for i, (label, _) in enumerate(texts):
+        if outside[i] or NON_ENGLISH.search(label):
+            raise ValueError(f"Frame {frame_no}: invalid English text or bounds: {label!r}")
+    overlaps = ((left[:, None] < right) & (right[:, None] > left) &
+                (bottom[:, None] < top) & (top[:, None] > bottom))
+    for i, j in np.argwhere(np.triu(overlaps, k=1)):
+        raise ValueError(f"Frame {frame_no}: overlapping labels {texts[i][0]!r}, {texts[j][0]!r}")
 
 
 def _render_mp4(
@@ -352,60 +491,56 @@ def _render_mp4(
     path_xy_map: dict[int, tuple[np.ndarray, np.ndarray]],
     config: SimulationConfig,
     out_mp4: Path,
+    *, lang: str = "zh",
 ) -> dict:
-    """Render 1600x900 @ 20fps MP4 animation with 5-state GP regime encoding and HUD summary."""
+    """Render the route, paired demand traces and five most urgent stations."""
     import cv2
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.patches import FancyBboxPatch
+    from matplotlib.ticker import MaxNLocator
 
-    plt.rcParams.update(
-        {
-            "font.sans-serif": ["Microsoft YaHei", "SimHei", "DejaVu Sans"],
-            "axes.unicode_minus": False,
-        }
-    )
+    en = lang == "en"
+    plt.rcParams.update({
+        "font.sans-serif": ["DejaVu Sans"] if en else ["Microsoft YaHei", "SimHei", "DejaVu Sans"],
+        "axes.unicode_minus": False,
+    })
 
     ops = config.operations
     q_cap = ops.vehicle_capacity
-    cfa = sim["cfa"]
-    nrp = sim["nrp"]
+    cfa, nrp = sim["cfa"], sim["nrp"]
     panel = cfa["panel"]
-    sys_sum = cfa["sys_summary"]
     tau_u = sim["tau_u"]
-    n_bins = cfa["gp_sat_bins"].shape[0]
+    n_bins = len(cfa["gp_sat_bins"])
     t_bin_axis = np.arange(n_bins + 1) * tau_u
-
-    cum_sat_cfa = np.concatenate([[0], np.cumsum(cfa["gp_sat_bins"].sum(axis=1))])
-    cum_sat_nrp = np.concatenate([[0], np.cumsum(nrp["gp_sat_bins"].sum(axis=1))])
-    cum_lift = cum_sat_cfa - cum_sat_nrp
-    cum_unmet_cfa = np.concatenate([[0], np.cumsum(cfa["gp_unmet_bins"].sum(axis=1))])
-    cum_unmet_nrp = np.concatenate([[0], np.cumsum(nrp["gp_unmet_bins"].sum(axis=1))])
 
     fps = 20
     times = list(np.linspace(0.0, ops.shift_duration_min, 961)) + [ops.shift_duration_min] * 40
-    samples = [_sample_state_at_time(t, cfa["segments"], gp_xy, path_xy_map) for t in times]
+    segments = cfa["segments"]
+    if en:
+        steps = {step["epoch"]: step for step in cfa["steps_log"]}
+        segments = [dict(seg, label=_english_action(seg, steps[seg["epoch"]])) for seg in segments]
+    samples = [_sample_state_at_time(t, segments, gp_xy, path_xy_map) for t in times]
     trail_x = [s["x"] for s in samples]
     trail_y = [s["y"] for s in samples]
 
-    fig = plt.figure(figsize=(16.0, 9.0), dpi=100, facecolor="#0f172a")
-    gs = fig.add_gridspec(
-        3,
-        2,
-        width_ratios=[1.55, 1.0],
-        height_ratios=[0.78, 1.10, 1.12],
-        left=0.04,
-        right=0.97,
-        top=0.92,
-        bottom=0.06,
-        wspace=0.14,
-        hspace=0.34,
-    )
-    ax_map = fig.add_subplot(gs[:, 0], facecolor="#0b1220")
-    ax_hud = fig.add_subplot(gs[0, 1], facecolor="#111c33")
-    ax_kpi = fig.add_subplot(gs[1, 1], facecolor="#111c33")
-    ax_log = fig.add_subplot(gs[2, 1], facecolor="#111c33")
+    fig = plt.figure(figsize=(16, 9), dpi=100, facecolor="#0f172a")
+    ink, secondary = "#f1f5f9", "#c2d0e1"
+    card_bg, divider = "#17253a", "#34465e"
+
+    # Section coordinates in output pixels, measured from the top left.
+    def section(x, y, width, height):
+        ax = fig.add_axes([x / 1600, 1 - (y + height) / 900, width / 1600, height / 900])
+        ax.set(xlim=(0, width), ylim=(height, 0))
+        ax.set_axis_off()
+        return ax
+
+    ax_map = fig.add_axes([0.042, 0.071, 0.502, 0.848], facecolor="#0b1220")
+    ax_hud = section(900, 65, 670, 274)
+    ax_table = section(900, 636, 670, 246)
+    ax_kpi = fig.add_axes([957 / 1600, 304 / 900, 598 / 1600, 166 / 900], facecolor="#111c30")
 
     pad = 0.18
     ax_map.set_xlim(gp_xy[:, 0].min() - pad, gp_xy[:, 0].max() + pad)
@@ -414,29 +549,31 @@ def _render_mp4(
     for _, (pts, _) in path_xy_map.items():
         ax_map.plot(pts[:, 0], pts[:, 1], color="#1e293b", linewidth=1.1, zorder=1)
     ax_map.tick_params(colors="#64748b", labelsize=8)
-    ax_map.set_xlabel("中关村东西向相对坐标 (km)", color="#94a3b8", fontsize=9)
-    ax_map.set_ylabel("中关村南北向相对坐标 (km)", color="#94a3b8", fontsize=9)
+    ax_map.set_xlabel("Zhongguancun E–W Relative Coord (km)" if en else "中关村东西向相对坐标 (km)", color="#94a3b8", fontsize=9)
+    ax_map.set_ylabel("Zhongguancun N–S Relative Coord (km)" if en else "中关村南北向相对坐标 (km)", color="#94a3b8", fontsize=9)
     for sp in ax_map.spines.values():
         sp.set_edgecolor("#1e293b")
 
     key_gps = {"GP01", "GP02", "GP03", "GP04", "GP05", "GP08", "GP09", "GP12", "GP26"}
-    lbl_dx = {"GP26": -0.075, "GP05": -0.045, "GP09": 0.055, "GP15": 0.055, "GP28": -0.045}
+    lbl_dx = {"GP26": -0.044, "GP05": 0.043, "GP09": 0.055, "GP15": 0.055,
+              "GP28": 0.055, "GP01": -0.040, "GP03": -0.048}
     lbl_dy = {"GP07": -0.095, "GP05": 0.068}
+    station_names = []
     for i, gid in enumerate(dataset.gp_ids):
         lbl = gid if gid in key_gps else gid.replace("GP", "")
         dx = lbl_dx.get(gid, 0.0)
         dy = lbl_dy.get(gid, 0.052)
-        ax_map.text(
+        station_names.append(ax_map.text(
             gp_xy[i, 0] + dx,
             gp_xy[i, 1] + dy,
             lbl,
-            color="#e2e8f0" if gid in key_gps else "#64748b",
-            fontsize=8.2 if gid in key_gps else 6.8,
-            fontweight="bold" if gid in key_gps else "normal",
+            color="#e2e8f0" if gid in key_gps else "#a6b7ce",
+            fontsize=8.5 if gid in key_gps else 7.3,
+            fontweight="bold",
             ha="right" if dx < 0 else ("left" if dx > 0 else "center"),
             va="bottom",
             zorder=7,
-        )
+        ))
 
     gp_halo = ax_map.scatter(gp_xy[:, 0], gp_xy[:, 1], s=0, color="#ef4444", alpha=0.35, zorder=3)
     gp_watch = ax_map.scatter(
@@ -477,106 +614,95 @@ def _render_mp4(
         for i in key_indices
     ]
 
-    hub_tag = (
-        f", γ={config.cfa.gamma_prepos}, {config.cfa.loading_horizon_mode}"
-        if config.cfa.gamma_prepos > 0.0 or config.cfa.loading_horizon_mode != "window"
-        else ""
-    )
-    ax_map.set_title(
-        f"中关村真实路网动态调度与五态监测 · {sim['date']}  "
-        f"(Q={q_cap}, β={config.cfa.beta}, μ={config.cfa.mu}, η={config.cfa.eta}, λ={config.cfa.lam}{hub_tag})",
-        color="#f8fafc",
-        fontsize=10.2,
-        fontweight="bold",
-        pad=8,
-    )
-
-    # Compact 5-state legend in lower-right empty corner of map
+    regimes = ("Balanced", "Surplus", "Hub Watch", "Watch", "Shortage") if en else REGIME_LABELS_ZH
     legend_handles = [
-        plt.Line2D([0], [0], marker="o", color="none", markerfacecolor="#ef4444", markeredgecolor="#f8fafc", markersize=7, label="缺车中 (STOCKOUT)"),
-        plt.Line2D([0], [0], marker="o", color="none", markerfacecolor="#f97316", markeredgecolor="#f8fafc", markersize=7, label="濒危预警 (CRITICAL)"),
-        plt.Line2D([0], [0], marker="o", color="none", markerfacecolor="#a855f7", markeredgecolor="#f8fafc", markersize=7, label="潜缺核心 (WATCH_HUB)"),
-        plt.Line2D([0], [0], marker="o", color="none", markerfacecolor="#22c55e", markeredgecolor="#f8fafc", markersize=7, label="补给源 (SURPLUS)"),
-        plt.Line2D([0], [0], marker="o", color="none", markerfacecolor="#38bdf8", markeredgecolor="#f8fafc", markersize=7, label="平稳 (BALANCED)"),
+        plt.Line2D([], [], marker="o", linestyle="none", markerfacecolor=REGIME_HEX[r],
+                   markeredgecolor="none", markersize=8, label=regimes[r])
+        for r in _visible_regimes(config)
     ]
-    leg = ax_map.legend(
-        handles=legend_handles,
-        loc="lower right",
-        frameon=True,
-        facecolor="#0f172a",
-        edgecolor="#334155",
-        framealpha=0.92,
-        fontsize=7.6,
-        labelcolor="#e2e8f0",
-        title="站点五态实时监测",
-        title_fontsize=8.0,
-    )
-    leg.get_title().set_color("#7dd3fc")
+    leg = ax_map.legend(handles=legend_handles, loc="lower right", facecolor="#101b2e",
+                        framealpha=1, edgecolor=divider, fontsize=10, labelcolor=ink,
+                        title="GP Status" if en else "站点实时状态", title_fontsize=11, handlelength=1, borderpad=0.8)
+    leg.get_title().set(color=ink, weight="bold")
+    if en:
+        _place_map_labels(ax_map, station_names, dict(zip(key_indices, inv_texts)), gp_xy,
+                          cfa["gp_inv_bins"], path_xy_map, samples, leg)
 
-    # HUD panel with live regime counts
-    ax_hud.set_xlim(0, 1)
-    ax_hud.set_ylim(0, 1)
-    ax_hud.axis("off")
-    hud_clock = ax_hud.text(0.03, 0.76, "06:30", color="#f8fafc", fontsize=24, fontweight="bold")
-    hud_phase = ax_hud.text(
-        0.27, 0.81, "", color="#38bdf8", fontsize=11.0, fontweight="bold", va="center"
-    )
-    hud_load_txt = ax_hud.text(0.03, 0.45, "", color="#cbd5e1", fontsize=10.0)
-    hud_bar_bg = plt.Rectangle((0.36, 0.41), 0.60, 0.17, facecolor="#1e293b", edgecolor="#334155")
-    hud_bar_fg = plt.Rectangle((0.36, 0.41), 0.0, 0.17, facecolor="#22c55e", edgecolor="none")
-    ax_hud.add_patch(hud_bar_bg)
-    ax_hud.add_patch(hud_bar_fg)
-    hud_kpi_txt = ax_hud.text(0.03, 0.21, "", color="#fbbf24", fontsize=9.8, fontweight="bold")
-    hud_reg_txt = ax_hud.text(0.03, 0.03, "", color="#cbd5e1", fontsize=9.0)
+    hud_clock = ax_hud.text(0, 22, "", color=ink, size=25, weight="bold", va="center")
+    hud_phase = ax_hud.text(134 if en else 157, 22, "", size=12 if en else 14, weight="bold", va="center")
+    hud_load = ax_hud.text(520, 13, "", color=ink, size=12, weight="bold", va="center")
+    ax_hud.add_patch(plt.Rectangle((520, 31), 140, 6, color=divider))
+    load_bar = ax_hud.add_patch(plt.Rectangle((520, 31), 0, 6, color="#38bdf8"))
 
-    # KPI chart
-    ax_kpi.set_xlim(0, ops.shift_duration_min)
-    ax_kpi.set_ylim(0, max(int(cum_sat_cfa[-1]), int(cum_sat_nrp[-1]), 100) * 1.12)
-    ax_kpi.set_xticks(range(0, int(ops.shift_duration_min) + 1, 30))
-    ax_kpi.set_xticklabels(
-        [_fmt_clock(m) for m in range(0, int(ops.shift_duration_min) + 1, 30)],
-        color="#94a3b8",
-        fontsize=8,
-    )
-    ax_kpi.tick_params(axis="y", colors="#94a3b8", labelsize=8)
-    ax_kpi.grid(True, color="#1e293b", linestyle="--", linewidth=0.7)
-    for sp in ax_kpi.spines.values():
-        sp.set_edgecolor("#1e293b")
-    ax_kpi.plot(t_bin_axis, cum_sat_nrp, color="#64748b", linestyle="--", lw=1.5, label="NRP 累计满足")
-    line_sat_cfa, = ax_kpi.plot([], [], color="#38bdf8", lw=2.2, label="CFA 累计满足")
-    ax_kpi.plot(
-        t_bin_axis, cum_unmet_nrp, color="#ef4444", linestyle=":", lw=1.2, alpha=0.55, label="NRP 累计缺车"
-    )
-    line_unmet_cfa, = ax_kpi.plot([], [], color="#f97316", lw=1.8, label="CFA 累计缺车")
-    ax_kpi.legend(
-        loc="upper left",
-        fontsize=8.0,
-        facecolor="#0f172a",
-        edgecolor="#334155",
-        labelcolor="#e2e8f0",
-        ncol=2,
-    )
-    ax_kpi.set_title("实时累计满足需求与缺车对比（CFA vs NRP）", color="#e2e8f0", fontsize=10.2, pad=5)
+    card_titles = (("Live Service Rate", "Satisfied Demand Gain", "Cumulative Unmet", "Active Shortage Alerts")
+                   if en else ("实时服务率", "较无调度多满足", "累计未满足需求", "当前缺车预警站"))
+    accents = ("#7dd3fc", "#86efac", "#fdba74", "#fda4af")
+    card_values, card_notes = [], []
+    for i, title in enumerate(card_titles):
+        x, y = (i % 2) * 342, 55 + (i // 2) * 109
+        ax_hud.add_patch(FancyBboxPatch(
+            (x + 1, y), 326, 99, boxstyle="round,pad=0,rounding_size=10",
+            facecolor=card_bg, edgecolor=divider, linewidth=0.8,
+        ))
+        ax_hud.text(x + 17, y + 20, title, color=ink, size=12, weight="bold", va="center")
+        card_values.append(ax_hud.text(x + 17, y + 51, "", color=accents[i],
+                                       size=16 if en and i == 3 else 21, weight="bold", va="center"))
+        card_notes.append(ax_hud.text(x + 17, y + 82, "", color=secondary, size=11, va="center"))
 
-    ax_log.set_xlim(0, 1)
-    ax_log.set_ylim(0, 1)
-    ax_log.axis("off")
-    ax_log.text(
-        0.02, 0.94, "最近决策日志（滚动 CFA 实时执行）", color="#e2e8f0",
-        fontsize=10.2, fontweight="bold", va="top",
-    )
-    log_text = ax_log.text(
-        0.02, 0.80, "", color="#cbd5e1", fontsize=8.8, va="top",
-        family="Microsoft YaHei", linespacing=1.45,
-    )
+    series = [
+        (cfa["cum_sat"], "CFA Served" if en else "CFA 满足", "#55cdff", "-"),
+        (nrp["cum_sat"], "NRP Served" if en else "无调度满足", "#bfdbfe", "--"),
+        (cfa["cum_unmet"], "CFA Unmet" if en else "CFA 缺车", "#fb923c", "-"),
+        (nrp["cum_unmet"], "NRP Unmet" if en else "无调度缺车", "#fda4af", "--"),
+    ]
+    lines = [
+        ax_kpi.plot([], [], color=color, ls=style, lw=2.2, label=label)[0]
+        for _, label, color, style in series
+    ]
+    ax_kpi.set(xlim=(0, ops.shift_duration_min),
+               ylim=(0, max(1, max(values[-1] for values, *_ in series)) * 1.08))
+    ax_kpi.yaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
+    ticks = np.linspace(0, ops.shift_duration_min, 5)
+    ax_kpi.set_xticks(ticks, [_fmt_clock(m) for m in ticks])
+    ax_kpi.tick_params(colors=secondary, labelsize=10, length=0, pad=5)
+    ax_kpi.tick_params(axis="x", pad=9)
+    ax_kpi.set_axisbelow(True)
+    ax_kpi.grid(axis="y", color=divider, linewidth=0.65)
+    for spine in ax_kpi.spines.values():
+        spine.set_edgecolor(divider)
+    fig.text(900 / 1600, 1 - 358 / 900, "Cumulative Served vs. Unmet Demand" if en else "实时累计满足与未满足对比",
+             color=ink, size=15, weight="bold", va="center")
+    fig.legend(lines, [label for _, label, *_ in series], loc="center left",
+               bbox_to_anchor=(950 / 1600, 1 - 395 / 900), ncol=4, borderaxespad=0,
+               frameon=False, labelcolor=ink, fontsize=10.5, handlelength=2, columnspacing=1.5)
+    fig.text(917 / 1600, 1 - 410 / 900, "Bikes" if en else "辆", color=secondary, size=10, va="center")
 
-    fig.suptitle(
-        "共享单车动态调度滚动 CFA 仿真回放（真实道路拓扑 · 五态站点监测与实时指标）",
-        color="#f8fafc",
-        fontsize=13.5,
-        fontweight="bold",
-        y=0.975,
-    )
+    ax_table.text(0, 16, "Key GPs (Top 5 by Shortage Urgency)" if en else "重点站点实时状态（按缺车紧迫度前 5）",
+                  color=ink, size=15, weight="bold", va="center")
+    columns = (16, 125, 335 if en else 367, 501, 645)
+    headers = (("GP", "Status", "Inventory", "Window Deficit", "Cum. Unmet") if en else
+               ("站点", "状态", "当前库存", "窗口缺口", "累计缺车"))
+    ax_table.add_patch(plt.Rectangle((1, 41), 667, 30, color=card_bg))
+    for col, (x, label) in enumerate(zip(columns, headers)):
+        ax_table.text(x, 56, label, color=secondary, size=11, weight="bold",
+                      ha="left" if col < 2 else "right", va="center")
+    rows = []
+    for i in range(5):
+        y = 89 + 34 * i
+        ax_table.plot([0, 668], [y + 17] * 2, color=divider, lw=0.6)
+        dot, = ax_table.plot([columns[1] + 6], [y], marker="o", ms=8, markeredgewidth=0)
+        cells = [
+            ax_table.text(x + (22 if col == 1 else 0), y, "", color=ink, size=12,
+                          weight="bold" if col < 2 else "normal",
+                          ha="left" if col < 2 else "right", va="center")
+            for col, x in enumerate(columns)
+        ]
+        rows.append((dot, cells))
+
+    title = (f"Rolling CFA Bike Repositioning Replay ({sim['date']})" if en else
+             f"共享单车动态调度滚动 CFA 仿真回放（{sim['date']}）")
+    fig.suptitle(title,
+                 color=ink, fontsize=18, weight="bold", y=0.983)
 
     phase_colors = {
         "drive": "#38bdf8",
@@ -597,13 +723,13 @@ def _render_mp4(
             s = samples[f_idx]
             b_idx = min(int(t // tau_u), n_bins)
             inv = cfa["gp_inv_bins"][b_idx]
-            reg = panel.regime[b_idx]
-            rc = sys_sum.regime_counts[b_idx]
+            reg = cfa["display_regime"][b_idx]
+            rc = cfa["sys_summary"].regime_counts[b_idx]
 
             sizes = 44.0 + 205.0 * np.sqrt(np.clip(inv, 0, 250) / 250.0)
             colors = [REGIME_HEX[int(reg[i])] for i in range(dataset.n_gp)]
             gp_nodes.set_sizes(sizes)
-            gp_nodes.set_color(colors)
+            gp_nodes.set_facecolor(colors)
 
             halo_sizes = [
                 340.0 if reg[i] == REGIME_STOCKOUT else (230.0 if reg[i] == REGIME_CRITICAL else 0.0)
@@ -613,7 +739,7 @@ def _render_mp4(
                 "#ef4444" if reg[i] == REGIME_STOCKOUT else "#f97316"
                 for i in range(dataset.n_gp)
             ]
-            gp_halo.set_sizes(halo_sizes)
+            gp_halo.set_sizes(np.asarray(halo_sizes) * (1 + 0.24 * math.sin(2 * math.pi * f_idx / fps)))
             gp_halo.set_color(halo_cols)
             watch_sizes = [320.0 if reg[i] == REGIME_WATCH_HUB else 0.0 for i in range(dataset.n_gp)]
             gp_watch.set_sizes(watch_sizes)
@@ -644,35 +770,45 @@ def _render_mp4(
             hud_clock.set_text(_fmt_clock(t))
             hud_phase.set_text(s["label"])
             hud_phase.set_color(p_col)
-            hud_load_txt.set_text(f"车载量: {s['load']:4.1f} / {q_cap}")
-            hud_bar_fg.set_width(0.60 * min(max(s["load"] / q_cap, 0.0), 1.0))
-            hud_bar_fg.set_facecolor(p_col)
-            hud_kpi_txt.set_text(
-                f"累计满足: CFA {int(cum_sat_cfa[b_idx])} vs NRP {int(cum_sat_nrp[b_idx])}  "
-                f"(提升 {int(cum_lift[b_idx]):+d} 辆)"
-            )
-            hud_reg_txt.set_text(
-                f"五态站点: 缺车 {rc[REGIME_STOCKOUT]} | 濒危 {rc[REGIME_CRITICAL]} | "
-                f"潜缺核心 {rc[REGIME_WATCH_HUB]} | 补给源 {rc[REGIME_SURPLUS]} | "
-                f"窗口总缺口 ΣU={sys_sum.total_window_deficit[b_idx]:.0f} 辆"
-            )
+            onboard = "Onboard" if en else "车载"
+            hud_load.set_text(f"{onboard} {math.floor(s['load'] + 0.5)} / {q_cap}")
+            load_bar.set_width(140 * s["load"] / q_cap)
+            load_bar.set_facecolor(p_col)
 
-            line_sat_cfa.set_data(t_bin_axis[: b_idx + 1], cum_sat_cfa[: b_idx + 1])
-            line_unmet_cfa.set_data(t_bin_axis[: b_idx + 1], cum_unmet_cfa[: b_idx + 1])
+            sat, base_sat = cfa["cum_sat"][b_idx], nrp["cum_sat"][b_idx]
+            unmet, base_unmet = cfa["cum_unmet"][b_idx], nrp["cum_unmet"][b_idx]
+            demand = sat + unmet
+            rate = sat / demand if demand else 1.0
+            base_rate = base_sat / demand if demand else 1.0
+            unit = "bikes" if en else "辆"
+            baseline = "NRP" if en else "无调度"
+            served = "Served" if en else "累计满足"
+            travel = "Travel" if en else "累计行驶"
+            alerts = (f"Shortage {rc[REGIME_STOCKOUT]} · Watch {rc[REGIME_CRITICAL]}" if en else
+                      f"缺车 {rc[REGIME_STOCKOUT]} · 濒危 {rc[REGIME_CRITICAL]}")
+            values = (f"{rate:.1%}", f"{sat - base_sat:+d} {unit}", f"{unmet} {unit}", alerts)
+            notes = (f"{baseline} {base_rate:.1%}", f"{served} {sat} {unit}",
+                     f"{baseline} {base_unmet} {unit}", f"{travel} {math.floor(s['drive_min'] + 0.5)} min")
+            for value_text, note_text, value, note in zip(card_values, card_notes, values, notes):
+                value_text.set_text(value)
+                note_text.set_text(note)
 
-            recent = [st for st in cfa["steps_log"] if st["t0"] <= t + 1e-6][-7:]
-            log_lines = []
-            for st in reversed(recent):
-                tag = "待命" if st["is_wait"] else f"{st['from_gp']}→{st['to_gp']}"
-                act = (
-                    "等待5m"
-                    if st["is_wait"]
-                    else f"xL={st['x_l']:+d}, 收车={st['b_hat']}, 车={st['load0']}→{st['load1']}"
-                )
-                log_lines.append(f"#{st['epoch']:02d} [{_fmt_clock(st['t0'])}] {tag:<11s} | {act}")
-            log_text.set_text("\n".join(log_lines))
+            for line, (counts, *_) in zip(lines, series):
+                line.set_data(t_bin_axis[: b_idx + 1], counts[: b_idx + 1])
 
-            fig.canvas.draw()
+            for (dot, cells), g in zip(rows, cfa["top_gp"][b_idx]):
+                r = reg[g]
+                dot.set_color(REGIME_HEX[r])
+                cells[1].set_color(REGIME_HEX[r])
+                fields = (dataset.gp_ids[g], regimes[r], str(inv[g]),
+                          f"{panel.shortage_u[b_idx, g]:.1f}", str(cfa["cum_unmet_gp"][b_idx, g]))
+                for cell, field in zip(cells, fields):
+                    cell.set_text(field)
+
+            if en:
+                _draw_english_frame(fig, f_idx)
+            else:
+                fig.canvas.draw()
             rgba = np.asarray(fig.canvas.buffer_rgba())
             bgr = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
             writer.write(bgr)
@@ -712,28 +848,18 @@ def _build_interactive_html(
             "d": np.round(dists, 1).tolist(),
         }
 
-    cum_unmet_gp_cfa = np.vstack(
-        [np.zeros((1, dataset.n_gp), dtype=np.int64), np.cumsum(cfa["gp_unmet_bins"], axis=0)]
+    visible_regimes = _visible_regimes(config)
+    legend_html = "".join(
+        f'<span><i class="dot" style="background:{REGIME_HEX[r]}"></i>{REGIME_LABELS_ZH[r]}</span>'
+        for r in visible_regimes
     )
-    cum_unmet_gp_nrp = np.vstack(
-        [np.zeros((1, dataset.n_gp), dtype=np.int64), np.cumsum(nrp["gp_unmet_bins"], axis=0)]
-    )
-
     payload = {
         "date": sim["date"],
         "q_cap": config.operations.vehicle_capacity,
         "shift_min": config.operations.shift_duration_min,
         "tau_u": tau_u,
         "regime_labels_zh": list(REGIME_LABELS_ZH),
-        "params": {
-            "beta": config.cfa.beta,
-            "mu": config.cfa.mu,
-            "eta": config.cfa.eta,
-            "lam": config.cfa.lam,
-            "tau_l": config.cfa.tau_l,
-            "tau_d": config.cfa.tau_d,
-            "phi": config.cfa.phi,
-        },
+        "params": asdict(config.cfa),
         "gps": [
             {
                 "id": dataset.gp_ids[i],
@@ -749,12 +875,14 @@ def _build_interactive_html(
         "steps_log": cfa["steps_log"],
         "gp_inv_bins": cfa["gp_inv_bins"].tolist(),
         "gp_unmet_bins": cfa["gp_unmet_bins"].tolist(),
-        "cum_unmet_gp_cfa": cum_unmet_gp_cfa.tolist(),
-        "cum_unmet_gp_nrp": cum_unmet_gp_nrp.tolist(),
-        "cum_sat_cfa": np.concatenate([[0], np.cumsum(cfa["gp_sat_bins"].sum(axis=1))]).tolist(),
-        "cum_sat_nrp": np.concatenate([[0], np.cumsum(nrp["gp_sat_bins"].sum(axis=1))]).tolist(),
-        "cum_unmet_cfa": np.concatenate([[0], np.cumsum(cfa["gp_unmet_bins"].sum(axis=1))]).tolist(),
-        "cum_unmet_nrp": np.concatenate([[0], np.cumsum(nrp["gp_unmet_bins"].sum(axis=1))]).tolist(),
+        "cum_unmet_gp_cfa": cfa["cum_unmet_gp"].tolist(),
+        "cum_unmet_gp_nrp": nrp["cum_unmet_gp"].tolist(),
+        "cum_sat_cfa": cfa["cum_sat"].tolist(),
+        "cum_sat_nrp": nrp["cum_sat"].tolist(),
+        "cum_unmet_cfa": cfa["cum_unmet"].tolist(),
+        "cum_unmet_nrp": nrp["cum_unmet"].tolist(),
+        "top_gp": cfa["top_gp"].tolist(),
+        "display_regime": cfa["display_regime"].tolist(),
         "gp_state": {
             "fill_ratio": np.round(panel.fill_ratio, 3).tolist(),
             "imbalance_q": np.round(panel.imbalance_q, 2).tolist(),
@@ -793,11 +921,7 @@ def _build_interactive_html(
     padding: 9px 18px; background: #0f172a; border-bottom: 1px solid #1e293b;
     display: flex; justify-content: space-between; align-items: center; gap: 10px;
   }}
-  header h1 {{ font-size: 15.5px; color: #f8fafc; }}
-  .badge {{
-    font-size: 12px; padding: 3px 9px; border-radius: 999px;
-    background: #1e293b; color: #7dd3fc; border: 1px solid #334155;
-  }}
+  header h1 {{ width:100%; text-align:center; font-size:clamp(17px, 1.6vw, 25px); color: #f8fafc; }}
   main {{ flex: 1; display: grid; grid-template-columns: 1.52fr 1fr; gap: 10px; padding: 10px; min-height: 0; }}
   .card {{
     background: #111c33; border: 1px solid #1e293b; border-radius: 10px;
@@ -818,28 +942,27 @@ def _build_interactive_html(
   .hud-row {{ display: flex; justify-content: space-between; align-items: center; }}
   .clock {{ font-size: 28px; font-weight: 700; color: #f8fafc; letter-spacing: 1px; }}
   .phase {{ font-size: 13px; font-weight: 600; color: #38bdf8; }}
-  .bar-wrap {{ height: 13px; background: #1e293b; border-radius: 7px; overflow: hidden; margin-top: 5px; }}
-  .bar-fill {{ height: 100%; width: 0%; background: #22c55e; transition: width 0.05s linear; }}
-  .kpis {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 7px; }}
-  .kpi {{ background: #0f172a; border-radius: 7px; padding: 6px; text-align: center; }}
-  .kpi .v {{ font-size: 16px; font-weight: 700; color: #f8fafc; }}
-  .kpi .l {{ font-size: 10.5px; color: #94a3b8; }}
-  .reg-bar {{
-    display: flex; justify-content: space-between; gap: 5px; margin-top: 6px;
-    background: #0f172a; border-radius: 7px; padding: 5px 8px; font-size: 11px;
-  }}
-  #kpiCanvas {{ width: 100%; height: 118px; background: #0f172a; border-radius: 8px; }}
-  .strip-table {{ width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 4px; }}
-  .strip-table th, .strip-table td {{ padding: 2.5px 5px; border-bottom: 1px solid #1e293b; text-align: right; }}
-  .strip-table th:first-child, .strip-table td:first-child {{ text-align: left; }}
-  .strip-table tr:hover td {{ background: #1e293b; cursor: pointer; }}
-  .strip-table tr.pin td {{ background: #1e3a5f; font-weight: 600; }}
-  .log-list {{
-    flex: 1; overflow-y: auto; font-size: 11.5px; line-height: 1.48;
-    background: #0f172a; border-radius: 8px; padding: 6px; margin-top: 4px;
-  }}
-  .log-item {{ padding: 2px 6px; border-radius: 4px; cursor: pointer; }}
-  .log-item.active {{ background: #1d4ed8; color: #ffffff; font-weight: 600; }}
+  .load {{ width:22%; min-width:92px; font-size:14px; }}
+  .bar-wrap {{ height:6px; background:#334155; border-radius:4px; margin-top:4px; }}
+  .bar-fill {{ height:100%; border-radius:4px; background:#38bdf8; }}
+  .kpis {{ display:grid; grid-template-columns:repeat(2, 1fr); gap:8px; margin-top:9px; }}
+  .kpi {{ background:#17253a; border:1px solid #34465e; border-radius:9px; padding:8px 12px; }}
+  .kpi .v {{ display:block; font-size:clamp(17px, 1.55vw, 25px); line-height:1.35; }}
+  .kpi small {{ color:#c2d0e1; font-size:clamp(11px, 0.9vw, 14px); }}
+  h2, .kpi h3 {{ font-size:clamp(14px, 1.1vw, 18px); }}
+  .kpi h3 {{ font-size:clamp(12px, 1vw, 16px); }}
+  .series {{ display:flex; flex-wrap:wrap; gap:4px 16px; margin:7px 0; font-size:13px; }}
+  .series i {{ display:inline-block; width:22px; border-top:3px solid; margin-right:5px; vertical-align:middle; }}
+  .chart-card {{ flex:1; min-height:165px; }}
+  #kpiCanvas {{ display:block; width:100%; height:0; flex:1; min-height:100px; }}
+  .right {{ overflow-y:auto; }}
+  .right > .card:not(.chart-card) {{ flex:none; }}
+  .strip-table {{ width:100%; border-collapse:collapse; font-size:clamp(12px, 1vw, 16px); margin-top:7px; }}
+  .strip-table th, .strip-table td {{ padding:5px; border-bottom:1px solid #34465e; text-align:right; }}
+  .strip-table th:nth-child(-n+2), .strip-table td:nth-child(-n+2) {{ text-align:left; }}
+  .strip-table thead {{ background:#17253a; }}
+  .strip-table tr:hover td {{ background:#1e293b; cursor:pointer; }}
+  .strip-table tr.pin td {{ background:#1e3a5f; }}
   footer {{
     padding: 9px 18px; background: #0f172a; border-top: 1px solid #1e293b;
     display: flex; align-items: center; gap: 12px;
@@ -855,28 +978,21 @@ def _build_interactive_html(
     background: #1e293b; color: #f8fafc; border: 1px solid #334155;
     padding: 5px 8px; border-radius: 6px; font-size: 12px;
   }}
-  .legend {{ display: flex; gap: 10px; font-size: 11px; color: #94a3b8; margin-top: 6px; flex-wrap: wrap; }}
+  .legend {{ position:absolute; bottom:10px; right:10px; display:grid; gap:4px; background:#101b2e;
+    border:1px solid #34465e; border-radius:7px; padding:8px 12px; font-size:13px; pointer-events:none; }}
   .dot {{ display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }}
 </style>
 </head>
 <body>
 <header>
-  <h1>滚动 CFA 动态调度与 GP 实时状态播放器 · {sim['date']}（历史回放）</h1>
-  <div class="badge">Q={config.operations.vehicle_capacity} | β={config.cfa.beta}, γ={config.cfa.gamma_prepos}, μ={config.cfa.mu}, η={config.cfa.eta}, λ={config.cfa.lam} | {config.cfa.loading_horizon_mode} | 满足提升 {cfa['satisfied']-nrp['satisfied']:+d} 辆</div>
+  <h1>共享单车动态调度滚动 CFA 仿真回放（{sim['date']}）</h1>
 </header>
 <main>
   <div class="card">
     <div class="map-wrap">
       <canvas id="mapCanvas"></canvas>
       <div class="inspector" id="gpInspector"></div>
-    </div>
-    <div class="legend">
-      <span><i class="dot" style="background:#ef4444"></i>缺车中 (STOCKOUT)</span>
-      <span><i class="dot" style="background:#f97316"></i>濒危预警 (CRITICAL)</span>
-      <span><i class="dot" style="background:#a855f7"></i>潜缺核心 (WATCH_HUB)</span>
-      <span><i class="dot" style="background:#22c55e"></i>补给源 (SURPLUS)</span>
-      <span><i class="dot" style="background:#38bdf8"></i>平稳 / 填充率弧</span>
-      <span style="margin-left:auto;color:#7dd3fc;">点击/悬停地图任意 GP 查看统计画像</span>
+      <div class="legend"><b>站点实时状态</b>{legend_html}</div>
     </div>
   </div>
   <div class="right">
@@ -884,32 +1000,29 @@ def _build_interactive_html(
       <div class="hud-row">
         <div class="clock" id="clockTxt">06:30</div>
         <div class="phase" id="phaseTxt">准备出发</div>
+        <div class="load"><b id="loadTxt"></b><div class="bar-wrap"><div class="bar-fill" id="loadBar"></div></div></div>
       </div>
-      <div style="font-size:11.5px;color:#cbd5e1;margin-top:4px;">
-        当前车载单车数：<b id="loadTxt">0.0 / {config.operations.vehicle_capacity}</b>
-      </div>
-      <div class="bar-wrap"><div class="bar-fill" id="loadBar"></div></div>
       <div class="kpis">
-        <div class="kpi"><div class="v" id="satCfa" style="color:#38bdf8">0</div><div class="l">CFA 累计满足</div></div>
-        <div class="kpi"><div class="v" id="satNrp" style="color:#94a3b8">0</div><div class="l">NRP 累计满足</div></div>
-        <div class="kpi"><div class="v" id="liftVal" style="color:#22c55e">+0</div><div class="l">实时净提升(辆)</div></div>
+        <div class="kpi"><h3>实时服务率</h3><b class="v" id="rateVal" style="color:#7dd3fc"></b><small id="rateNote"></small></div>
+        <div class="kpi"><h3>较无调度多满足</h3><b class="v" id="liftVal" style="color:#86efac"></b><small id="liftNote"></small></div>
+        <div class="kpi"><h3>累计未满足需求</h3><b class="v" id="unmetVal" style="color:#fdba74"></b><small id="unmetNote"></small></div>
+        <div class="kpi"><h3>当前缺车预警站</h3><b class="v" id="riskVal" style="color:#fda4af"></b><small id="driveNote"></small></div>
       </div>
-      <div class="reg-bar" id="regBar"></div>
     </div>
-    <div class="card">
-      <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#e2e8f0;">实时累计满足与缺车曲线（蓝=CFA，灰虚=NRP，橙=CFA缺车）</div>
+    <div class="card chart-card">
+      <h2>实时累计满足与未满足对比</h2>
+      <div class="series">
+        <span><i style="color:#55cdff"></i>CFA 满足</span><span><i style="color:#bfdbfe;border-top-style:dashed"></i>无调度满足</span>
+        <span><i style="color:#fb923c"></i>CFA 缺车</span><span><i style="color:#fda4af;border-top-style:dashed"></i>无调度缺车</span>
+      </div>
       <canvas id="kpiCanvas"></canvas>
     </div>
     <div class="card">
-      <div style="font-size:12px;font-weight:600;color:#e2e8f0;">重点 GP 实时状态榜（Top-8 紧迫度排序，点击切换观察）</div>
+      <h2>重点站点实时状态（按缺车紧迫度前 5）</h2>
       <table class="strip-table">
-        <thead><tr><th>GP</th><th>状态</th><th>库存(ρ)</th><th>TTS</th><th>Δ/Q</th><th>U</th><th>累计损</th></tr></thead>
+        <thead><tr><th>站点</th><th>状态</th><th>当前库存</th><th>窗口缺口</th><th>累计缺车</th></tr></thead>
         <tbody id="topGpBody"></tbody>
       </table>
-    </div>
-    <div class="card" style="flex:1;">
-      <div style="font-size:12px;font-weight:600;color:#e2e8f0;">决策日志（点击任意行跳转时刻）</div>
-      <div class="log-list" id="logList"></div>
     </div>
   </div>
 </main>
@@ -945,7 +1058,7 @@ let gpScreenPos = [];
 const trail = [];
 
 function fmtClock(t) {{
-  const m = Math.round(390 + t);
+  const m = 390 + Math.floor(t);
   return String(Math.floor(m/60)).padStart(2,'0') + ':' + String(m%60).padStart(2,'0');
 }}
 
@@ -980,20 +1093,9 @@ function sampleAt(t) {{
     xy = [g.x, g.y];
     load = seg.load0 + frac * (seg.load1 - seg.load0);
   }}
-  return {{ x: xy[0], y: xy[1], load, kind: seg.kind, epoch: seg.epoch, path_idx: seg.path_idx, label: seg.label }};
+  return {{ x: xy[0], y: xy[1], load, kind: seg.kind, epoch: seg.epoch, path_idx: seg.path_idx, label: seg.label,
+    drive: seg.drive_min_before + (['drive', 'dispatch'].includes(seg.kind) ? frac * (seg.t1 - seg.t0) : 0) }};
 }}
-
-const logList = document.getElementById('logList');
-DATA.steps_log.forEach(st => {{
-  const div = document.createElement('div');
-  div.className = 'log-item';
-  div.id = 'ep-' + st.epoch;
-  const tag = st.is_wait ? '原地待命' : (st.from_gp + ' → ' + st.to_gp);
-  const act = st.is_wait ? '等待5m' : (`xL=${{st.x_l>=0?'+':''}}${{st.x_l}}, 收车=${{st.b_hat}}, 车=${{st.load0}}→${{st.load1}}`);
-  div.textContent = `#${{String(st.epoch).padStart(2,'0')}} [${{fmtClock(st.t0)}}] ${{tag}} | ${{act}}`;
-  div.onclick = () => {{ curT = st.t0; trail.length = 0; render(); }};
-  logList.appendChild(div);
-}});
 
 const xs = DATA.gps.map(g => g.x), ys = DATA.gps.map(g => g.y);
 const minX = Math.min(...xs) - 0.16, maxX = Math.max(...xs) + 0.16;
@@ -1012,7 +1114,7 @@ function renderInspector(gIdx, bIdx) {{
   const g = DATA.gps[gIdx];
   const st = DATA.gp_state;
   const inv = DATA.gp_inv_bins[bIdx][gIdx];
-  const reg = st.regime[bIdx][gIdx];
+  const reg = DATA.display_regime[bIdx][gIdx];
   const rho = (st.fill_ratio[bIdx][gIdx] * 100).toFixed(1);
   const imb = st.imbalance_q[bIdx][gIdx];
   const shImb = st.shift_balance_q[bIdx][gIdx];
@@ -1030,45 +1132,27 @@ function renderInspector(gIdx, bIdx) {{
     </div>
     <div class="grid">
       <div>库存: <b>${{inv}} / ${{g.cap}}</b></div>
-      <div>填充率 ρ: <b>${{rho}}%</b></div>
-      <div>60m余缺: <b>${{imb>=0?'+':''}}${{imb.toFixed(2)}}Q</b></div>
-      <div>全班余缺: <b>${{shImb>=0?'+':''}}${{shImb.toFixed(2)}}Q</b></div>
-      <div>窗口缺口 U: <b>${{uVal.toFixed(1)}}</b> (${{risk}}%)</div>
-      <div>耗尽 TTS: <b>${{tts===null?'安全':tts.toFixed(0)+'m'}}</b></div>
+      <div>填充率: <b>${{rho}}%</b></div>
+      <div>预测期余缺: <b>${{imb>=0?'+':''}}${{imb.toFixed(2)}}×满载量</b></div>
+      <div>全班余缺: <b>${{shImb>=0?'+':''}}${{shImb.toFixed(2)}}×满载量</b></div>
+      <div>窗口缺口: <b>${{uVal.toFixed(1)}}</b> (${{risk}}%)</div>
+      <div>预计耗尽: <b>${{tts===null?'安全':tts.toFixed(0)+'m'}}</b></div>
       <div>净流失率: <b>${{drain>=0?'+':''}}${{drain.toFixed(1)}}/半时</b></div>
-      <div>累计损失: <b>${{cfaU}}</b> (NRP ${{nrpU}})</div>
+      <div>累计损失: <b>${{cfaU}}</b> (无调度 ${{nrpU}})</div>
     </div>
   `;
 }}
 
 function renderTopStrip(bIdx) {{
   const st = DATA.gp_state;
-  const idx = Array.from({{length: DATA.gps.length}}, (_, i) => i);
-  idx.sort((a, b) => (
-    st.regime[bIdx][b] - st.regime[bIdx][a]
-    || st.shortage_u[bIdx][b] - st.shortage_u[bIdx][a]
-    || DATA.cum_unmet_gp_cfa[bIdx][b] - DATA.cum_unmet_gp_cfa[bIdx][a]
-    || a - b
-  ));
-  const top8 = idx.slice(0, 8);
   const body = document.getElementById('topGpBody');
-  body.innerHTML = top8.map(i => {{
-    const reg = st.regime[bIdx][i];
-    const tts = st.tts_min[bIdx][i];
-    const imb = st.imbalance_q[bIdx][i];
-    const inv = DATA.gp_inv_bins[bIdx][i];
-    const rho = Math.round(st.fill_ratio[bIdx][i] * 100);
-    return `
-      <tr class="${{i === pinnedGp ? 'pin' : ''}}" data-gp="${{i}}">
-        <td><b>${{DATA.gps[i].id}}</b></td>
-        <td><span class="pill" style="background:${{REGIME_HEX[reg]}}">${{REGIME_ZH[reg]}}</span></td>
-        <td>${{inv}} (${{rho}}%)</td>
-        <td>${{tts === null ? '—' : tts.toFixed(0) + 'm'}}</td>
-        <td>${{imb >= 0 ? '+' : ''}}${{imb.toFixed(1)}}</td>
-        <td>${{st.shortage_u[bIdx][i].toFixed(1)}}</td>
-        <td>${{DATA.cum_unmet_gp_cfa[bIdx][i]}}</td>
-      </tr>
-    `;
+  body.innerHTML = DATA.top_gp[bIdx].map(i => {{
+    const reg = DATA.display_regime[bIdx][i];
+    return `<tr class="${{i === pinnedGp ? 'pin' : ''}}" data-gp="${{i}}">
+      <td><b>${{DATA.gps[i].id}}</b></td>
+      <td style="color:${{REGIME_HEX[reg]}}"><i class="dot" style="background:currentColor"></i><b>${{REGIME_ZH[reg]}}</b></td>
+      <td>${{DATA.gp_inv_bins[bIdx][i]}}</td><td>${{st.shortage_u[bIdx][i].toFixed(1)}}</td>
+      <td>${{DATA.cum_unmet_gp_cfa[bIdx][i]}}</td></tr>`;
   }}).join('');
   body.querySelectorAll('tr').forEach(tr => {{
     tr.onclick = () => {{ pinnedGp = Number(tr.dataset.gp); render(); }};
@@ -1095,7 +1179,7 @@ function render() {{
   const s = sampleAt(curT);
   const bIdx = Math.min(Math.floor(curT / DATA.tau_u), DATA.gp_inv_bins.length - 1);
   const inv = DATA.gp_inv_bins[bIdx];
-  const reg = DATA.gp_state.regime[bIdx];
+  const reg = DATA.display_regime[bIdx];
   const rho = DATA.gp_state.fill_ratio[bIdx];
 
   if (s.path_idx >= 0 && DATA.paths[String(s.path_idx)]) {{
@@ -1123,10 +1207,10 @@ function render() {{
     // Regime halos
     if (reg[i] === 4) {{
       ctx.fillStyle = 'rgba(239, 68, 68, 0.34)';
-      ctx.beginPath(); ctx.arc(gx, gy, r + 9 * devicePixelRatio, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(gx, gy, r + (9 + 3 * Math.sin(curT * Math.PI / 2.5)) * devicePixelRatio, 0, Math.PI * 2); ctx.fill();
     }} else if (reg[i] === 3) {{
       ctx.fillStyle = 'rgba(249, 115, 22, 0.28)';
-      ctx.beginPath(); ctx.arc(gx, gy, r + 7 * devicePixelRatio, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(gx, gy, r + (7 + 2 * Math.sin(curT * Math.PI / 2.5)) * devicePixelRatio, 0, Math.PI * 2); ctx.fill();
     }} else if (reg[i] === 2) {{
       ctx.save(); ctx.strokeStyle = '#a855f7'; ctx.lineWidth = 2 * devicePixelRatio;
       ctx.setLineDash([4 * devicePixelRatio, 3 * devicePixelRatio]);
@@ -1172,39 +1256,48 @@ function render() {{
   document.getElementById('clockTxt').textContent = fmtClock(curT);
   const pt = document.getElementById('phaseTxt');
   pt.textContent = s.label; pt.style.color = pcol;
-  document.getElementById('loadTxt').textContent = `${{s.load.toFixed(1)}} / ${{DATA.q_cap}}`;
+  document.getElementById('loadTxt').textContent = `车载 ${{s.load.toFixed(0)}} / ${{DATA.q_cap}}`;
   const lb = document.getElementById('loadBar');
   lb.style.width = `${{Math.max(0, Math.min(100, 100*s.load/DATA.q_cap))}}%`;
   lb.style.background = pcol;
   const sc = DATA.cum_sat_cfa[bIdx], sn = DATA.cum_sat_nrp[bIdx];
-  document.getElementById('satCfa').textContent = sc;
-  document.getElementById('satNrp').textContent = sn;
-  document.getElementById('liftVal').textContent = '+' + (sc - sn);
+  const uc = DATA.cum_unmet_cfa[bIdx], demand = sc + uc;
+  const rate = n => (demand ? 100 * n / demand : 100).toFixed(1) + '%';
+  const rc = DATA.sys_state.regime_counts[bIdx];
+  const lift = sc - sn;
+  document.getElementById('rateVal').textContent = rate(sc);
+  document.getElementById('rateNote').textContent = '无调度 ' + rate(sn);
+  document.getElementById('liftVal').textContent = (lift >= 0 ? '+' : '') + lift + ' 辆';
+  document.getElementById('liftNote').textContent = '累计满足 ' + sc + ' 辆';
+  document.getElementById('unmetVal').textContent = uc + ' 辆';
+  document.getElementById('unmetNote').textContent = '无调度 ' + DATA.cum_unmet_nrp[bIdx] + ' 辆';
+  document.getElementById('riskVal').textContent = `缺车 ${{rc[4]}} · 濒危 ${{rc[3]}}`;
+  document.getElementById('driveNote').textContent = `累计行驶 ${{s.drive.toFixed(0)}} min`;
   document.getElementById('timeSlider').value = curT;
   document.getElementById('sliderLabel').textContent = `${{fmtClock(curT)}} (${{Math.round(curT)}}m)`;
-
-  const rc = DATA.sys_state.regime_counts[bIdx];
-  document.getElementById('regBar').innerHTML = `
-    <span style="color:#ef4444">缺车 <b>${{rc[4]}}</b></span>
-    <span style="color:#f97316">濒危 <b>${{rc[3]}}</b></span>
-    <span style="color:#c084fc">潜缺 <b>${{rc[2]}}</b></span>
-    <span style="color:#4ade80">补给 <b>${{rc[1]}}</b></span>
-    <span style="color:#7dd3fc">ΣU <b>${{DATA.sys_state.total_deficit[bIdx].toFixed(0)}}</b></span>
-  `;
 
   renderInspector(activeInspect, bIdx);
   renderTopStrip(bIdx);
 
-  document.querySelectorAll('.log-item.active').forEach(el => el.classList.remove('active'));
-  const activeEl = document.getElementById('ep-' + s.epoch);
-  if (activeEl) {{ activeEl.classList.add('active'); activeEl.scrollIntoView({{block:'nearest'}}); }}
-
-  // Mini KPI chart
-  const KW = kpiCanvas.width, KH = kpiCanvas.height, kp = 18 * devicePixelRatio;
+  const KW = kpiCanvas.width, KH = kpiCanvas.height, dp = devicePixelRatio;
   kctx.clearRect(0, 0, KW, KH);
-  const maxY2 = Math.max(DATA.cum_sat_cfa[DATA.cum_sat_cfa.length-1], 100) * 1.1;
-  const kx = i => kp + (i / (DATA.cum_sat_cfa.length - 1)) * (KW - 2*kp);
-  const ky = v => KH - kp - (v / maxY2) * (KH - 2*kp);
+  const maxValue = Math.max(1, ...[DATA.cum_sat_cfa, DATA.cum_sat_nrp,
+    DATA.cum_unmet_cfa, DATA.cum_unmet_nrp].map(values => values[values.length - 1]));
+  const tickStep = Math.max(1, Math.ceil(maxValue / 4 / 50) * 50);
+  const maxY2 = Math.ceil(maxValue / tickStep) * tickStep;
+  const kx = i => 40*dp + i / (DATA.cum_sat_cfa.length - 1) * (KW - 65*dp);
+  const ky = v => KH - 22*dp - v / maxY2 * (KH - 33*dp);
+  kctx.font = `${{12*dp}}px Microsoft YaHei`;
+  kctx.fillStyle = '#c2d0e1'; kctx.strokeStyle = '#34465e'; kctx.textAlign = 'right';
+  for (let v = 0; v <= maxY2; v += tickStep) {{
+    kctx.fillText(String(v), 35*dp, ky(v) + 3*dp);
+    kctx.beginPath(); kctx.moveTo(kx(0), ky(v));
+    kctx.lineTo(kx(DATA.cum_sat_cfa.length - 1), ky(v)); kctx.stroke();
+  }}
+  kctx.textAlign = 'center';
+  for (let i = 0; i <= 4; i++) {{
+    kctx.fillText(fmtClock(i * DATA.shift_min / 4), kx(i * (DATA.cum_sat_cfa.length - 1) / 4), KH - 4*dp);
+  }}
   const drawLine = (arr, limit, color, dash) => {{
     kctx.save(); kctx.strokeStyle = color; kctx.lineWidth = 2 * devicePixelRatio;
     if (dash) kctx.setLineDash(dash);
@@ -1214,9 +1307,11 @@ function render() {{
     }}
     kctx.stroke(); kctx.restore();
   }};
-  drawLine(DATA.cum_sat_nrp, DATA.cum_sat_nrp.length - 1, '#64748b', [5*devicePixelRatio, 4*devicePixelRatio]);
-  drawLine(DATA.cum_sat_cfa, bIdx, '#38bdf8', null);
-  drawLine(DATA.cum_unmet_cfa, bIdx, '#f97316', null);
+  const dashed = [5*dp, 4*dp];
+  drawLine(DATA.cum_sat_cfa, bIdx, '#55cdff', null);
+  drawLine(DATA.cum_sat_nrp, bIdx, '#bfdbfe', dashed);
+  drawLine(DATA.cum_unmet_cfa, bIdx, '#fb923c', null);
+  drawLine(DATA.cum_unmet_nrp, bIdx, '#fda4af', dashed);
 }}
 
 function hitTestGp(e) {{
@@ -1283,15 +1378,56 @@ requestAnimationFrame(tick);
     return {"html_path": str(out_html), "size_kb": round(out_html.stat().st_size / 1024, 1)}
 
 
+def _english_video(ds, sim, gp_xy, roads, cfg, dest):
+    """Publish only after all frames pass layout checks and the first frame decodes."""
+    import cv2
+    from PIL import Image
+
+    final_poster = dest.with_name(dest.stem + "_poster.png")
+    # Stage siblings so published assets inherit the output directory's Windows ACL.
+    with ExitStack() as cleanup, warnings.catch_warnings():
+        warnings.filterwarnings("error", message="Glyph .* missing from .*")
+        with NamedTemporaryFile(dir=dest.parent, suffix=".mp4", delete=False) as tmp:
+            video = Path(tmp.name)
+        cleanup.callback(video.unlink, missing_ok=True)
+        poster = video.with_suffix(".png")
+        cleanup.callback(poster.unlink, missing_ok=True)
+        info = _render_mp4(ds, sim, gp_xy, roads, cfg, video, lang="en")
+        cap = cv2.VideoCapture(str(video))
+        try:
+            if int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) != info["frames"]:
+                raise ValueError("Encoded frame count differs from the replay")
+            ok, frame = cap.read()
+            if not ok:
+                raise ValueError("Could not decode the first frame of the replay")
+        finally:
+            cap.release()
+        Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)).save(poster)
+        video.replace(dest)
+        poster.replace(final_poster)
+    return dict(info, mp4_path=str(dest), poster=str(final_poster),
+                duration_sec=info["frames"] / info["fps"], audited_frames=info["frames"],
+                text_overlaps=0, out_of_bounds=0, missing_glyphs=0, cjk_characters=0)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=CONFIG_PATH)
     parser.add_argument("--date", type=str, default=DEFAULT_DATE)
     parser.add_argument("--oof-csv", type=Path, default=None)
-    parser.add_argument("--out-dir", type=Path, default=OUT_DIR)
+    parser.add_argument("--lang", choices=("zh", "en"), default="zh")
+    parser.add_argument("--out-dir", type=Path)
+    parser.add_argument("--input-bundle", type=Path,
+                        help="Read the two configured input ZIPs from the packaged run data")
     parser.add_argument("--skip-mp4", action="store_true")
+    parser.add_argument("--skip-keyframes", action="store_true", help="Leave existing keyframe PNGs untouched")
     args = parser.parse_args(argv)
 
+    en = args.lang == "en"
+    if en and args.skip_mp4:
+        parser.error("--lang en exports the MP4 and its first-frame poster")
+    if args.out_dir is None:
+        args.out_dir = OUT_DIR / "figures_en" if en else OUT_DIR
     t0 = time.perf_counter()
     args.out_dir.mkdir(parents=True, exist_ok=True)
     cfg = load_config(args.config)
@@ -1300,9 +1436,24 @@ def main(argv: list[str] | None = None) -> int:
         if args.oof_csv is not None
         else cfg.paths
     )
-    ds = load_dataset(paths)
-
-    gp_lonlat, raw_paths = _load_geometry(cfg.paths.hw8_zip, ds)
+    bundle = args.input_bundle
+    if en and bundle is None and paths.hw8_zip.parent.name == "restricted_zgc_data":
+        bundle = ROOT_DIR.parent / "sim_cfa_运行数据包_20261204.zip"
+    if bundle is None:
+        ds = load_dataset(paths)
+        gp_lonlat, raw_paths = _load_geometry(paths.hw8_zip, ds)
+    else:
+        # Read the distributed copies without accessing the frozen input directory.
+        with TemporaryDirectory(dir=args.out_dir) as tmp, zipfile.ZipFile(bundle) as archive:
+            copies = {}
+            for field in ("hw8_zip", "group3_zip"):
+                original = getattr(paths, field)
+                copy = Path(tmp) / original.name
+                copy.write_bytes(archive.read(f"{original.parent.name}/{original.name}"))
+                copies[field] = copy
+            packed_paths = replace(paths, **copies)
+            ds = load_dataset(packed_paths)
+            gp_lonlat, raw_paths = _load_geometry(packed_paths.hw8_zip, ds)
     lon0 = float(gp_lonlat[:, 0].mean())
     lat0 = float(gp_lonlat[:, 1].mean())
     gp_xy = _lonlat_to_km(gp_lonlat, lon0, lat0)
@@ -1313,12 +1464,16 @@ def main(argv: list[str] | None = None) -> int:
 
     sim = _simulate_detailed_day(ds, args.date, cfg)
     mp4_info: dict | None = None
-    if not args.skip_mp4:
+    if en:
+        mp4_path = args.out_dir / f"cfa_route_{args.date}_en.mp4"
+        mp4_info = _english_video(ds, sim, gp_xy, path_xy_map, cfg, mp4_path)
+    elif not args.skip_mp4:
+        mp4_path = args.out_dir / f"cfa_route_{args.date}.mp4"
+        mp4_info = _render_mp4(ds, sim, gp_xy, path_xy_map, cfg, mp4_path)
+    if not en and not args.skip_mp4 and not args.skip_keyframes:
         import cv2
         from PIL import Image
 
-        mp4_path = args.out_dir / f"cfa_route_{args.date}.mp4"
-        mp4_info = _render_mp4(ds, sim, gp_xy, path_xy_map, cfg, mp4_path)
         cap = cv2.VideoCapture(str(mp4_path.resolve()))
         preview_dir = args.out_dir / "figures"
         preview_dir.mkdir(parents=True, exist_ok=True)
@@ -1330,7 +1485,7 @@ def main(argv: list[str] | None = None) -> int:
                 Image.fromarray(rgb).save(preview_dir / f"route_keyframe_{args.date}_{label}.png")
         cap.release()
 
-    html_info = _build_interactive_html(
+    html_info = None if en else _build_interactive_html(
         ds, sim, gp_xy, path_xy_map, cfg, args.out_dir / f"cfa_route_player_{args.date}.html"
     )
 

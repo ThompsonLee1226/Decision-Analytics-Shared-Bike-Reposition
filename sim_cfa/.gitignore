@@ -4,3 +4,5 @@ __pycache__/
 .claude/
 outputs/*.mp4
 outputs/*.pkl
+outputs/**/*.mp4
+outputs/*.pptx
