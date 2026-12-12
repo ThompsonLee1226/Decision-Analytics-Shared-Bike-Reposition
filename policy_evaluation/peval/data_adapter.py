@@ -294,6 +294,13 @@ def _replay_integer_counts(
     return out
 
 
+@dataclass(frozen=True)
+class RealReplayDataset(Dataset):
+    """Observed date -> (48 five-minute bins, GP, departures/arrivals)."""
+
+    gp_actuals_5min: dict[str, np.ndarray]
+
+
 def build_realization(
     dataset: Dataset,
     date_idx: int,
@@ -358,6 +365,12 @@ def build_realization(
             path_supply[b0:b1] = _replay_integer_counts(
                 _stochastic_round(path_arr[s], rng), rng, bins_per_slot
             )
+        # Keep the original draws above so the Path RNG stream is unchanged.
+        if isinstance(dataset, RealReplayDataset):
+            actual = dataset.gp_actuals_5min.get(dataset.dates[date_idx])
+            if actual is not None:  # Forecast-only dates keep the original split.
+                gp_demand[:] = actual[:, :, 0]
+                gp_supply[:] = actual[:, :, 1]
     else:
         raise ValueError(f"Unsupported mode {mode!r}")
 
