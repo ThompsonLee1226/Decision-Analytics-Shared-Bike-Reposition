@@ -8,10 +8,8 @@ The upstream forecast package provides:
 * ``arc_predictions.csv``: 173 arc-level *net* arrivals, also forecast by the
   rolling model.
 
-There is no observed Path/Patch panel for the new period, so the path layer is
-reconstructed from the model's arc net arrivals and a scaled template of the
-training-period gross path flows.  This is an explicit modelling assumption;
-the GP layer, which drives the service-rate KPI, uses observed counts.
+The original entry uses a scaled training template for Paths. The real-replay
+entry can use observed Patch events allocated to Paths by frozen slot weights.
 """
 
 from __future__ import annotations
@@ -296,9 +294,10 @@ def _replay_integer_counts(
 
 @dataclass(frozen=True)
 class RealReplayDataset(Dataset):
-    """Observed date -> (48 five-minute bins, GP, departures/arrivals)."""
+    """Observed date -> (48 five-minute bins, GP or Path, departures/arrivals)."""
 
     gp_actuals_5min: dict[str, np.ndarray]
+    path_actuals_5min: dict[str, np.ndarray] | None = None
 
 
 def build_realization(
@@ -311,7 +310,7 @@ def build_realization(
     """Generate one CRN realisation for a new-period ``(date, rep)``.
 
     GP demand/supply come from the observed (or, optionally, forecast-only)
-    panel.  Path demand/supply come from the reconstructed arc flows.  The
+    panel. Paths use allocated five-minute counts or the original reconstruction.  The
     random seed mirrors ``sim_cfa.environment.generate_realization``.
     """
     ops = cfg.operations
@@ -320,6 +319,20 @@ def build_realization(
     n_bins = ops.n_bins
     if n_bins != n_slots * bins_per_slot:
         raise ValueError("operations.n_bins is inconsistent")
+
+    # Both panels have integer counts already. No time splitting or re-rounding.
+    date = dataset.dates[date_idx]
+    if (mode == "historical_replay" and isinstance(dataset, RealReplayDataset)
+            and dataset.path_actuals_5min is not None and date in dataset.gp_actuals_5min):
+        gp = dataset.gp_actuals_5min[date]
+        path = dataset.path_actuals_5min[date]
+        if gp.shape != (n_bins, dataset.n_gp, 2) or path.shape != (n_bins, dataset.n_path, 2):
+            raise ValueError(f"{date}: unexpected GP/Path replay shape")
+        return ExogenousRealization(
+            date=date, replication=replication, tau_u=ops.tau_u,
+            gp_demand=gp[:, :, 0].copy(), gp_supply=gp[:, :, 1].copy(),
+            path_demand=path[:, :, 0].copy(), path_supply=path[:, :, 1].copy(),
+        )
 
     rng = np.random.default_rng(
         np.random.SeedSequence([cfg.environment.seed, date_idx, replication])
