@@ -297,7 +297,8 @@ sim_cfa_rl/
 ├── requirements-viz.txt            # 可选可视化依赖（matplotlib/pillow，视频另需 opencv）
 ├── conftest.py                     # 让 pytest 能找到 cfa_rl
 ├── configs/
-│   └── rl_default.yaml             # 你要改的唯一配置：赛道/奖励/智能体/回合数/评估
+│   ├── rl_default.yaml             # 你要改的唯一配置：赛道/奖励/智能体/回合数/评估
+│   └── rl_nested_partition.yaml    # 同 rl_default，仅 agent 换成 nested_partition（tag=rl_np）
 ├── src/cfa_rl/
 │   ├── __init__.py                 # 设路径 + 导出公共 API
 │   ├── _paths.py                   # 把 sim_cfa/src 加进 sys.path
@@ -312,9 +313,11 @@ sim_cfa_rl/
 │   └── agents/
 │       ├── base.py                 # ★ Agent 协议（act/observe/state_dict/load_state_dict）
 │       ├── random_agent.py         # 随机搜索基线
-│       └── cem_agent.py            # ★ 可运行的 CEM 参考算法
+│       ├── cem_agent.py            # ★ 可运行的 CEM 参考算法
+│       └── nested_partition_agent.py  # ★ Nested Partition（Shi & Ólafsson 2000）全局优化智能体
 ├── scripts/
 │   ├── train.py                    # 入口：python scripts/train.py
+│   ├── train_nested_partition.py   # 入口：Nested Partition 训练（默认用 rl_nested_partition.yaml）
 │   ├── evaluate.py                 # 入口：python scripts/evaluate.py（--quick 只看 3 rep）
 │   ├── report_run.py               # 零仿真速览：最优回合/参数/学习曲线
 │   ├── visualize_result.py         # 从训练结果重仿真出路线动画/看板（默认不出视频）
@@ -508,6 +511,19 @@ env = GymCFAEnv(cfa_env)                # Box(0,1,dim) 连续动作
 完整模板见 `scripts/train_ppo_sb3.py`。注意这是**单步 MDP**，每次 `step` 都是一次昂贵仿真，请把 `n_steps`、`total_timesteps` 设小先测速；对这类昂贵黑箱目标，通常 **CEM / 进化策略**比 PPO 更合适，PPO 模板更多是「证明接口打通」。
 
 > 若要把新算法写进配置驱动（`agent.name: mine`），在 `train.py::build_agent` 里加一个分支即可。
+
+### 路线三（内置）：Nested Partition（Shi & Ólafsson, 2000）
+
+`agents/nested_partition_agent.py` 把 Nested Partition 全局优化接成了同一个 `Agent` 协议。训练循环、环境、评估器、奖励、产物与 Fold-3 验收全部**复用不变**，只是参数选择方法换成 NP：
+
+```bash
+python -B sim_cfa_rl/scripts/train_nested_partition.py            # 默认 configs/rl_nested_partition.yaml
+python -B sim_cfa_rl/scripts/evaluate.py --config sim_cfa_rl/configs/rl_nested_partition.yaml
+```
+
+算法（对应论文）：当前**最有希望区域** σ_k 被切分成 M 个子区域（`n_subregions=2^m`，沿最宽/随机/轮转的 m 个维度取中点二分）；每次迭代从 σ_k 均匀采 N 个点、从补集 Σ\σ_k 采 N−1 个点（论文的 N 与 N−1）；**最优点落在哪个子区域，哪个子区域就成为下一代 σ_k**；若最优点落在补集，则**回溯**到上一级 σ（父区域）；无法继续细分（`max_depth` / `min_width`）时从根重新开始，保留全局最优。由于本环境一个 episode 只做一次仿真，NP 智能体内部是一个状态机：`act` 依次给出当前采样批次的点，`observe` 记录收益，整批评完即执行一次区域更新（一次迭代 ≈ `n_promising + n_complementary` 个 episode；根区域首迭代无补集，只花 N 个）。
+
+配置在 `agent.nested_partition`（默认 `n_promising: 8`、`n_complementary: null`→7、`n_subregions: 2`、`split_rule: longest`、`max_depth: null`→2·dim、`min_width: 0.001`、`restart_on_max_depth: true`、`seed: null`）。`rl_nested_partition.yaml` 与 `rl_default.yaml` 除 `agent` 和 `evaluation.tag: rl_np` 外完全相同，因此 CEM 及其 `rl_*` 产物不受影响；NP 的产物为 `rl_best_rl_np.json` / `tuned_rl_rl_np.yaml` / `rl_history_rl_np.csv` / `rl_agent_rl_np.json`。NP 是全局优化，`warm_start` 对它不生效（仍由 `scripts/train.py` 的 `--warm-start` 给 CEM 使用）。`rl_history_<tag>.csv` 的 `generation` 列在 NP 下 = 已完成的 NP 迭代次数。
 
 ---
 

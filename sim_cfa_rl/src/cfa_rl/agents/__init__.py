@@ -2,6 +2,7 @@
 
 from .base import Agent
 from .cem_agent import CEMAgent
+from .nested_partition_agent import NestedPartitionAgent
 from .random_agent import RandomAgent
 
-__all__ = ["Agent", "CEMAgent", "RandomAgent"]
+__all__ = ["Agent", "CEMAgent", "NestedPartitionAgent", "RandomAgent"]

@@ -52,13 +52,23 @@ DEFAULTS: dict[str, Any] = {
         "normalize": False,
     },
     "agent": {
-        "name": "cem",  # cem | random
+        "name": "cem",  # cem | nested_partition | random
         "cem": {
             "population_size": 24,
             "elite_frac": 0.25,
             "init_std": 0.30,
             "min_std": 0.02,
             "extra_std": 0.0,
+        },
+        "nested_partition": {
+            "n_promising": 8,          # N: samples inside the promising region
+            "n_complementary": None,   # None -> N-1 (Shi & Olafsson use N and N-1)
+            "n_subregions": 2,         # M = 2^m subregions per partition
+            "split_rule": "longest",   # longest | random | cycle
+            "max_depth": None,         # None -> 2 * action_dim before a restart
+            "min_width": 1e-3,
+            "restart_on_max_depth": True,
+            "seed": None,
         },
         "random": {"seed": None},
     },

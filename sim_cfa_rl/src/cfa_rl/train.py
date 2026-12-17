@@ -1,7 +1,8 @@
 """Generic episodic training loop over the CFA parameter space.
 
 The loop is algorithm-agnostic: it only talks to an :class:`~cfa_rl.agents.base.Agent`.
-Swap the agent (CEM, random, your PPO, ...) and everything else stays the same.
+Swap the agent (CEM, Nested Partition, random, your PPO, ...) and everything else
+stays the same.
 
 Example::
 
@@ -25,6 +26,7 @@ import yaml
 from sim_cfa.config import load_config
 
 from .agents.cem_agent import CEMAgent, CEMConfig
+from .agents.nested_partition_agent import NestedPartitionAgent, NestedPartitionConfig
 from .agents.random_agent import RandomAgent
 from .config import load_rl_config
 from .env import CFAEnv, EnvConfig
@@ -52,7 +54,25 @@ def build_agent(name: str, dim: int, cfg: dict[str, Any], warm_start: np.ndarray
         return CEMAgent(dim, ccfg, seed=seed)
     if name == "random":
         return RandomAgent(dim, seed=cfg.get("random", {}).get("seed"))
-    raise ValueError(f"Unknown agent {name!r}; known: 'cem', 'random'")
+    if name in ("nested_partition", "np"):
+        np_raw = cfg.get("nested_partition", {})
+        max_depth = np_raw.get("max_depth")
+        n_complementary = np_raw.get("n_complementary")
+        ncfg = NestedPartitionConfig(
+            n_promising=int(np_raw.get("n_promising", 8)),
+            n_complementary=None if n_complementary is None else int(n_complementary),
+            n_subregions=int(np_raw.get("n_subregions", 2)),
+            split_rule=str(np_raw.get("split_rule", "longest")),
+            max_depth=None if max_depth is None else int(max_depth),
+            min_width=float(np_raw.get("min_width", 1e-3)),
+            restart_on_max_depth=bool(np_raw.get("restart_on_max_depth", True)),
+            seed=np_raw.get("seed"),
+        )
+        # NP is a global optimiser over [0,1]^d, so warm_start is not used.
+        return NestedPartitionAgent(dim, ncfg)
+    raise ValueError(
+        f"Unknown agent {name!r}; known: 'cem', 'random', 'nested_partition'"
+    )
 
 
 def _portable_path(target: Path, base_dir: Path) -> str:

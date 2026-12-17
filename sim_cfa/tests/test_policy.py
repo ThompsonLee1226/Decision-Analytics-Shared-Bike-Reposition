@@ -165,7 +165,7 @@ def _scalar_cfa_reference(
                 )
                 cands.append((cost, dt, abs(x_l), x_r, i, x_l))
 
-    wait_thr = -p.mu * load
+    wait_thr = p.lam * ops.tau_w - p.mu * load
     min_c = min(c[0] for c in cands)
     tied = [c for c in cands if c[0] <= min_c + 1e-12]
     best = min(tied, key=lambda c: (c[1], c[2], c[3], c[4]))
@@ -296,18 +296,20 @@ def test_enroute_floor_ulp_tolerance() -> None:
 
 
 def test_wait_fallback_when_no_profitable_move() -> None:
-    ds = _make_toy_dataset()
+    # All travel times exceed tau_w = 5 min, so no zero-value move beats waiting
+    ds = _make_toy_dataset(travel_01=6.0, travel_02=7.0, travel_12=8.0)
     ops = OperationsConfig(vehicle_capacity=25, initial_empty_slots=15)  # 10 bikes on truck
     params = CFAParams(tau_l=60.0, tau_d=60.0, phi=0.5, lam=0.2, mu=0.5, eta=0.5)
     pol = RollingCFAPolicy(ds, ops, DepotConfig(), params)
 
-    # Zero demand and stock -> U=0, E=0 -> best move cost = lam*dt - mu*10 > -mu*10
+    # Zero demand and stock -> U=0, E=0 -> best move cost = lam*dt - mu*10 >= lam*tau_w - mu*10
     rates = DailyDemandRates(np.zeros((8, 3)), np.zeros((8, 3)), slot_duration_min=30.0)
     state = State(3, 30.0, 0, 15, np.array([0, 0, 0]), np.zeros(6, dtype=np.int64))
     action = pol.select_action(state, rates)
     assert action.is_wait
     assert action.x_l == 0 and action.x_d == 0 and action.x_r == 0
     assert action.est_arrival_min == 35.0
+    assert action.cost == pytest.approx(0.2 * 5.0 - 0.5 * 10.0)
 
 
 @pytest.mark.parametrize("tau_d,tau_l", [(60.0, 60.0), (90.0, 45.0), (45.0, 90.0), (10.0, 4.0)])
@@ -444,7 +446,9 @@ def test_batched_policy_full_episode_parity_with_scalar_reference(
 
 def test_core_hub_options_a_b_c_mechanics() -> None:
     """Verify Option A shift guard, Option B pre-positioning & cutoff, and Option C weighting."""
-    ds = _make_toy_dataset(gp_cap=(100, 100, 100), travel_01=2.0, travel_02=2.0, travel_12=2.0)
+    # Travel times exceed tau_w = 5 min so waiting beats zero-value moves under the
+    # time-costed wait rule (lam*tau_w - mu_eff*load).
+    ds = _make_toy_dataset(gp_cap=(100, 100, 100), travel_01=6.0, travel_02=6.0, travel_12=6.0)
     ops = OperationsConfig(vehicle_capacity=20, initial_empty_slots=20)
 
     # GP01: 30 bikes, zero demand in [0, 60), heavy demand -60 in [90, 120) -> shift net -30
@@ -488,7 +492,7 @@ def test_core_hub_options_a_b_c_mechanics() -> None:
     s_mono = State(2, 0.0, 1, 0, np.array([0, 0, 0]), np.zeros(6, dtype=np.int64))
     act_mono = p_prepos.select_action(s_mono, rates_mono)
     assert not act_mono.is_wait and act_mono.x_d == 2
-    assert act_mono.cost == pytest.approx(0.1 * 2.0 - 0.95 * 20.0)
+    assert act_mono.cost == pytest.approx(0.1 * 6.0 - 0.95 * 20.0)
 
     # Weight constraint validation for gamma_prepos order: 0 < eta <= mu < gamma < beta
     validate_weight_constraints(

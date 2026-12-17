@@ -202,8 +202,12 @@ class RollingCFAPolicy:
         q_cap = ops.vehicle_capacity
         q_rem = state.empty_slots
         current_load = q_cap - q_rem
+        # Wait cost mirrors Eq. (5) for a degenerate action with dt = tau_w,
+        # x_l = x_r = 0 and no target GP (no relief, pre-positioning, empty-slot
+        # or local-gain terms): time cost lam*tau_w minus the value of the load
+        # retained on the vehicle (mu_eff, zeroed by the terminal load cutoff).
         wait_past_end = p.terminal_load_cutoff and (t_k + ops.tau_w >= shift_end - _HORIZON_EPS)
-        wait_threshold = 0.0 if wait_past_end else -p.mu * current_load
+        wait_cost = p.lam * ops.tau_w - (0.0 if wait_past_end else p.mu * current_load)
 
         gp_weights = self._gp_weights(rates)
         x_l_cands = self.generate_loading_candidates(state, rates)
@@ -252,7 +256,7 @@ class RollingCFAPolicy:
                 x_d=state.location,
                 x_r=0,
                 is_wait=True,
-                cost=wait_threshold,
+                cost=wait_cost,
                 est_arrival_min=t_k + ops.tau_w,
             )
 
@@ -342,14 +346,14 @@ class RollingCFAPolicy:
             )
 
         global_min = float(cost_arr.min())
-        # Step 4 fallback: wait at current node if no move beats retaining current load
-        if global_min >= wait_threshold - _TIE_TOL:
+        # Step 4 fallback: wait at current node if no move beats waiting cost
+        if global_min >= wait_cost - _TIE_TOL:
             return Action(
                 x_l=0,
                 x_d=state.location,
                 x_r=0,
                 is_wait=True,
-                cost=wait_threshold,
+                cost=wait_cost,
                 est_arrival_min=t_k + ops.tau_w,
             )
 
