@@ -1,0 +1,57 @@
+# Strict 7D Nested Partition. All paths are relative to this YAML.
+sim:
+  config: ../../sim_cfa/configs/default_init07_gp600_path255.yaml
+  oof_csv: ../../sim_cfa/outputs/gp_oof_predictions.csv
+  use_oof: true
+  mode: poisson_mc
+  workers: 16
+
+folds:
+  fold2: ["2026-04-13", "2026-04-30"]
+  fold3: ["2026-05-06", "2026-05-22"]
+
+param_space:
+  track: standard_7d
+  tau_n: null
+  gp_weight_mode: uniform
+  hub_weight: 1.0
+  hub_gp: GP01
+
+training:
+  train_fold: fold2
+  resample_each_episode: true
+  episodes_per_batch: 3  # Three draws with replacement from the replication pool.
+  train_reps: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  total_episodes: 1920
+  log_every: 20
+  seed: 0
+
+reward:
+  lift_weight: 1.0
+  travel_weight: 0.0
+  wait_weight: 0.0
+  service_rate_weight: 0.0
+  normalize: false
+
+agent:
+  name: nested_partition
+  nested_partition:
+    n_promising: 8
+    n_complementary: 7
+    n_subregions: 2
+    split_rule: longest
+    max_depth: 14
+    min_width: 0.001
+    restart_on_max_depth: true
+    seed: null
+
+evaluation:
+  test_fold: fold3
+  test_reps: 30
+  audit_insample: true
+  # User-approved wait_cost = lam*tau_w - mu_eff*load.
+  # Compare NP and CEM under this same rule, or retrain CEM with it.
+  compare_yamls:
+    - ../outputs/tuned_rl_rl_7d_deep_init07.yaml
+  out_dir: ../outputs
+  tag: rl_np_7d_deep_init07

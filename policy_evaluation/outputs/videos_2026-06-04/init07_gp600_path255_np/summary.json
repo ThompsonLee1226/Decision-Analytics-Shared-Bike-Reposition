@@ -1,0 +1,21 @@
+{
+  "date": "2026-06-04",
+  "date_idx": 8,
+  "rep": 0,
+  "policy": "tuned_rl_rl_np_7d_deep_init07",
+  "mode": "historical_replay",
+  "path_source": "actual",
+  "realization_sha256": "886525495c34da7002947bcd3262fe97ad2af811e5ec526e7fc4faa632aa78d3",
+  "initial_gp": 600,
+  "initial_path": 255,
+  "total_demand": 1217,
+  "nrp_satisfied": 1037,
+  "cfa_satisfied": 1161,
+  "lift": 124,
+  "nrp_service_rate_pct": 85.2095,
+  "cfa_service_rate_pct": 95.3985,
+  "travel_min": 148.3165,
+  "wait_min": 0.0,
+  "epochs": 38,
+  "conservation_residual": 0
+}

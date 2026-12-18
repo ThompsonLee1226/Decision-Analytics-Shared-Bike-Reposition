@@ -1,0 +1,127 @@
+{
+  "episode": 441,
+  "reward": 118.14285714285714,
+  "action": [
+    0.8844817354331254,
+    0.6079871397445941,
+    0.8176270998784816,
+    0.5289644102821244,
+    0.6026665729911714,
+    0.4083073132631245,
+    0.8403435422905237
+  ],
+  "params": {
+    "tau_l": 180.0,
+    "tau_d": 150.0,
+    "phi": 0.818,
+    "lam": 0.0604,
+    "mu": 0.3745,
+    "eta": 0.3179,
+    "beta": 0.7922,
+    "enforce_weight_order": true,
+    "loading_horizon_mode": "window",
+    "gamma_prepos": 0.0,
+    "terminal_load_cutoff": false,
+    "gp_weight_mode": "uniform",
+    "hub_weight": 1.0,
+    "hub_gp": "GP01"
+  },
+  "summary": {
+    "mean_lift": 118.14285714285714,
+    "mean_travel_min": 130.65040626190472,
+    "mean_wait_min": 8.69047619047619,
+    "mean_service_rate": 0.9317146693485657,
+    "mean_satisfied": 1151.5238095238096,
+    "mean_demand": 1236.8095238095239,
+    "n_episodes": 42
+  },
+  "reward_config": {
+    "lift_weight": 1.0,
+    "travel_weight": 0.0,
+    "wait_weight": 0.0,
+    "service_rate_weight": 0.0,
+    "normalize": false
+  },
+  "param_space": {
+    "track": "standard_7d",
+    "dim": 7,
+    "tau_n": 0.25,
+    "gp_weight_mode": "uniform",
+    "hub_weight": 1.0,
+    "hub_gp": "GP01",
+    "dims": [
+      {
+        "name": "tau_d",
+        "low": 0.0,
+        "high": 1.0,
+        "kind": "discrete_grid",
+        "description": "Window for computing destination shortage U_i (min). Grid snaps."
+      },
+      {
+        "name": "tau_l",
+        "low": 0.0,
+        "high": 1.0,
+        "kind": "discrete_grid",
+        "description": "Window for computing pick-up surplus E_i (min). Grid snaps."
+      },
+      {
+        "name": "phi",
+        "low": 0.0,
+        "high": 1.0,
+        "kind": "continuous",
+        "description": "Max en-route collection time as a fraction of arc travel time."
+      },
+      {
+        "name": "lam",
+        "low": 0.0,
+        "high": 1.0,
+        "kind": "continuous",
+        "description": "Time cost weight (bikes/min); log-scaled on [0.01, 0.30]."
+      },
+      {
+        "name": "beta",
+        "low": 0.0,
+        "high": 1.0,
+        "kind": "continuous",
+        "description": "Destination immediate-shortage relief weight (highest priority)."
+      },
+      {
+        "name": "mu",
+        "low": 0.0,
+        "high": 1.0,
+        "kind": "continuous",
+        "description": "Marginal value of retaining a loaded bike on the vehicle."
+      },
+      {
+        "name": "eta",
+        "low": 0.0,
+        "high": 1.0,
+        "kind": "continuous",
+        "description": "Marginal value of freeing slots to collect at a surplus site."
+      }
+    ]
+  },
+  "agent": "cem",
+  "agent_state": {
+    "dim": 7,
+    "mean": [
+      0.899808917483699,
+      0.7138489086790855,
+      0.7284867485819504,
+      0.5388880400834741,
+      0.5924076341065246,
+      0.38915633290084256,
+      0.8285139459272095
+    ],
+    "std": [
+      0.0344300589532398,
+      0.08383241325539953,
+      0.10524735229018682,
+      0.03370241506476508,
+      0.03947184306204959,
+      0.045712499238237586,
+      0.02
+    ],
+    "generation": 9
+  }
+}

@@ -9,7 +9,8 @@ The feasible region Σ = [0, 1]^d is searched through a nested partition:
 
 * At iteration k the current *promising region* σ_k is partitioned into M
   subregions (M = 2^m by bisecting m dimensions at their midpoints).
-* N points are sampled uniformly from σ_k and N-1 points from the
+* N points are divided as evenly as possible among the subregions and
+  sampled uniformly within each. N-1 points are drawn from the
   *complementary region* Σ \\ σ_k; every point is scored by the simulator.
 * The subregion containing the best sampled point becomes the next promising
   region (nested descent). If the best sampled point lies in the complementary
@@ -71,10 +72,12 @@ class NestedPartitionAgent:
     ) -> None:
         self.dim = int(dim)
         self.cfg = cfg or NestedPartitionConfig()
-        if self.cfg.n_promising < 1:
-            raise ValueError("n_promising must be >= 1")
         if self.cfg.n_subregions < 2 or (self.cfg.n_subregions & (self.cfg.n_subregions - 1)):
             raise ValueError("n_subregions must be a power of two >= 2")
+        if self.cfg.n_subregions > 2 ** self.dim:
+            raise ValueError(f"n_subregions must be <= 2**dim for dim={self.dim}")
+        if self.cfg.n_promising < self.cfg.n_subregions:
+            raise ValueError("n_promising must be >= n_subregions")
         if self.cfg.split_rule not in ("longest", "random", "cycle"):
             raise ValueError(f"Unknown split_rule {self.cfg.split_rule!r}")
         self._n_bits = int(round(math.log2(self.cfg.n_subregions)))
@@ -179,9 +182,12 @@ class NestedPartitionAgent:
         )
 
         samples: list[_Sample] = []
-        for _ in range(int(self.cfg.n_promising)):
-            x = self._sample_box(self.region_low, self.region_high)
-            samples.append(_Sample(x, "promising", self._subregion_of(x)))
+        boxes = self._children or [(self.region_low, self.region_high)]
+        base, rem = divmod(self.cfg.n_promising, len(boxes))
+        for j, (low, high) in enumerate(boxes):
+            child = j if self._children is not None else None
+            for _ in range(base + (1 if j < rem else 0)):
+                samples.append(_Sample(self._sample_box(low, high), "promising", child))
 
         # The root has no complement; otherwise draw N-1 points outside σ_k
         n_comp = self._n_complementary()
@@ -220,7 +226,11 @@ class NestedPartitionAgent:
     ) -> None:
         if not self._batch:
             raise RuntimeError("observe() called without a matching act()")
-        self._rewards.append(float(reward))
+        reward = float(reward)
+        self._rewards.append(reward)
+        if np.isfinite(reward) and reward > self.best_reward:
+            self.best_reward = reward
+            self.best_action = action.copy()
         if len(self._rewards) >= len(self._batch) and self._cursor >= len(self._batch):
             self._finish_iteration()
 
@@ -231,15 +241,9 @@ class NestedPartitionAgent:
         if finite.any():
             safe = np.where(finite, rewards, -np.inf)
             best_i = int(np.argmax(safe))
-            best_val = float(safe[best_i])
             best_sample = self._batch[best_i]
 
-            # 1. Global incumbent
-            if self.best_action is None or best_val > self.best_reward:
-                self.best_reward = best_val
-                self.best_action = best_sample.action.copy()
-
-            # 2. Nested descent or backtracking (Shi & Ólafsson Sec. 3)
+            # Nested descent or backtracking (Shi & Ólafsson Sec. 3)
             if (
                 best_sample.source == "promising"
                 and best_sample.subregion is not None
@@ -254,7 +258,7 @@ class NestedPartitionAgent:
             elif best_sample.source == "complementary":
                 self._backtrack()
 
-        # 3. Restart from the root when the partition cannot descend further
+        # Restart from the root when the partition cannot descend further
         if self.cfg.restart_on_max_depth and (
             self.depth >= self._max_depth
             or len(self._eligible_dims(self.region_low, self.region_high)) < self._n_bits

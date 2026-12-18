@@ -106,6 +106,10 @@ def export_sim_config(
     raw.setdefault("paths", {})
     raw["paths"]["hw8_zip"] = _portable_path(base_cfg.paths.hw8_zip, out_yaml.parent)
     raw["paths"]["group3_zip"] = _portable_path(base_cfg.paths.group3_zip, out_yaml.parent)
+    if base_cfg.paths.initial_stock_override_csv is not None:
+        raw["paths"]["initial_stock_override_csv"] = _portable_path(
+            base_cfg.paths.initial_stock_override_csv, out_yaml.parent
+        )
     if oof_csv:
         raw["paths"]["gp_pred_override_csv"] = _portable_path(Path(oof_csv), out_yaml.parent)
     header = f"# {comment}\n" if comment else ""
@@ -156,6 +160,7 @@ def train(
 
     reward_fn = RewardFunction(RewardConfig.from_mapping(cfg.get("reward")))
     tcfg = cfg["training"]
+    training_seed = int(tcfg.get("seed", 0))
     env = CFAEnv(
         evaluator=evaluator,
         param_space=param_space,
@@ -165,7 +170,7 @@ def train(
             resample_each_episode=bool(tcfg.get("resample_each_episode", True)),
             episodes_per_batch=int(tcfg.get("episodes_per_batch", 1)),
             train_reps=list(tcfg.get("train_reps", [0, 1, 2, 3, 4])),
-            seed=int(tcfg.get("seed", 0)),
+            seed=training_seed,
         ),
     )
 
@@ -174,14 +179,12 @@ def train(
         if warm_start_yaml is not None
         else None
     )
-    # fixed seed so warm-start / CEM is reproducible
-    env.cfg.seed = int(tcfg.get("seed", 0))
     if agent_override is not None:
         agent = agent_override
     else:
         agent = build_agent(cfg["agent"]["name"], param_space.dim, cfg["agent"], warm_action)
-    if hasattr(agent, "rng") and agent_override is None:
-        agent.rng = np.random.default_rng(int(tcfg.get("seed", 0)))
+        if hasattr(agent, "rng") and cfg["agent"].get(agent.name, {}).get("seed") is None:
+            agent.rng = np.random.default_rng(training_seed)
 
     n_episodes = int(total_episodes if total_episodes is not None else tcfg["total_episodes"])
     log_every = max(1, int(tcfg.get("log_every", 20)))

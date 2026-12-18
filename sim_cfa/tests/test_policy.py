@@ -141,7 +141,8 @@ def _scalar_cfa_reference(
             for x_r in range(xr_max + 1):
                 dt = ops.tau_n * abs(x_l) + tau_ij + ops.tau_a * x_r
                 t_arr = t_k + dt
-                if t_arr >= t_max_horizon - 1e-9:
+                past_end = t_arr >= t_max_horizon - 1e-9
+                if past_end:
                     u_val = 0.0
                     e_val = 0.0
                 else:
@@ -156,16 +157,18 @@ def _scalar_cfa_reference(
 
                 r_val = float(load + x_l + x_r)
                 rel = min(r_val, u_val)
+                mu_eff = 0.0 if p.terminal_load_cutoff and past_end else p.mu
                 cost = (
                     p.lam * dt
                     - local_gain[x_l]
                     - p.beta * rel
                     - p.eta * min(q_cap - r_val, e_val)
-                    - p.mu * (r_val - rel)
+                    - mu_eff * (r_val - rel)
                 )
                 cands.append((cost, dt, abs(x_l), x_r, i, x_l))
 
-    wait_thr = p.lam * ops.tau_w - p.mu * load
+    wait_past_end = p.terminal_load_cutoff and (t_k + ops.tau_w >= t_max_horizon - 1e-9)
+    wait_thr = p.lam * ops.tau_w - (0.0 if wait_past_end else p.mu * load)
     min_c = min(c[0] for c in cands)
     tied = [c for c in cands if c[0] <= min_c + 1e-12]
     best = min(tied, key=lambda c: (c[1], c[2], c[3], c[4]))
@@ -520,6 +523,12 @@ def test_core_hub_options_a_b_c_mechanics() -> None:
     p_cut = RollingCFAPolicy(ds, ops, DepotConfig(), CFAParams(terminal_load_cutoff=True))
     act_cut = p_cut.select_action(s_late_gp02, rates)
     assert act_cut.is_wait
+
+    # A loaded truck waiting exactly until shift end also loses its retained-load value.
+    at_cutoff = replace(s_loaded_gp02, time_min=ops.shift_duration_min - ops.tau_w)
+    wait = p_cut.select_action(at_cutoff, rates)
+    assert wait.is_wait and wait.cost == pytest.approx(p_cut.params.lam * ops.tau_w)
+    assert _scalar_cfa_reference(p_cut, at_cutoff, rates) == wait
 
     # Option C hub_boost: equidistant GP01 vs GP03 with equal shortage -> hub_boost picks GP03
     dep_tie = np.zeros((8, 3))

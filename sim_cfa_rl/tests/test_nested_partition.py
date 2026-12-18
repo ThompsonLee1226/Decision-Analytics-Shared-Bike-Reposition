@@ -1,12 +1,17 @@
 """Data-free tests for the Nested Partition agent (Shi & Olafsson, 2000)."""
 
 import json
+from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
 from cfa_rl.agents import NestedPartitionAgent
 from cfa_rl.agents.nested_partition_agent import NestedPartitionConfig
+from cfa_rl.config import load_rl_config
+
+_NP_7D_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "rl_np_7d_deep_init07.yaml"
 
 
 def _run_episodes(agent, reward_fn, n_episodes):
@@ -35,6 +40,24 @@ def test_batch_structure_and_action_range():
     sources = [s.source for s in ag._batch]
     assert sources.count("promising") == 4
     assert sources.count("complementary") == 3
+
+
+@pytest.mark.parametrize("n_subregions,per_child", [(2, 4), (4, 2)])
+def test_promising_samples_cover_every_child_each_batch(n_subregions, per_child):
+    cfg = NestedPartitionConfig(n_promising=8, n_subregions=n_subregions)
+    ag = NestedPartitionAgent(dim=7, cfg=cfg, seed=0)
+    obs = np.zeros(4)
+    for _ in range(256):
+        counts = [0] * n_subregions
+        ag._begin_iteration()
+        for sample in ag._batch:
+            action = ag.act(obs)
+            if sample.source == "promising":
+                child = ag._subregion_of(action)
+                assert child == sample.subregion
+                counts[child] += 1
+            ag.observe(obs, action, float(sample.source == "promising"), obs, True, {})
+        assert counts == [per_child] * n_subregions
 
 
 def test_act_twice_without_observe_raises():
@@ -99,6 +122,17 @@ def test_split_rules_and_subregion_counts(split_rule, n_subregions):
     assert ag.best_action.shape == (3,)
 
 
+def test_checkpoint_includes_improvement_in_unfinished_batch():
+    ag = NestedPartitionAgent(dim=2, cfg=NestedPartitionConfig(n_promising=2), seed=0)
+    _run_episodes(ag, lambda a: 1.0, 2)
+    action = ag.act(np.zeros(4))
+    ag.observe(None, action, 2.0, None, True, {})
+    snap = ag.state_dict()
+    assert snap["generation"] == 1
+    assert snap["best_reward"] == 2.0
+    assert snap["best_action"] == action.tolist()
+
+
 def test_state_dict_json_roundtrip_and_deterministic_continuation():
     cfg = NestedPartitionConfig(n_promising=4, n_complementary=3, n_subregions=2)
     ag = NestedPartitionAgent(dim=2, cfg=cfg, seed=0)
@@ -122,8 +156,12 @@ def test_state_dict_json_roundtrip_and_deterministic_continuation():
 
 
 def test_config_validation():
+    with pytest.raises(ValueError, match="n_promising"):
+        NestedPartitionAgent(dim=2, cfg=NestedPartitionConfig(n_promising=3, n_subregions=4))
     with pytest.raises(ValueError, match="power of two"):
         NestedPartitionAgent(dim=2, cfg=NestedPartitionConfig(n_subregions=3))
+    with pytest.raises(ValueError, match="n_subregions"):
+        NestedPartitionAgent(dim=2, cfg=NestedPartitionConfig(n_subregions=8))
     with pytest.raises(ValueError, match="split_rule"):
         NestedPartitionAgent(dim=2, cfg=NestedPartitionConfig(split_rule="bogus"))
 
@@ -145,10 +183,6 @@ def test_build_agent_registers_nested_partition():
 
 
 def test_nested_partition_yaml_config_loads():
-    from pathlib import Path
-
-    from cfa_rl.config import load_rl_config
-
     path = Path(__file__).resolve().parents[1] / "configs" / "rl_nested_partition.yaml"
     cfg = load_rl_config(path)
     assert cfg["agent"]["name"] == "nested_partition"
@@ -158,3 +192,30 @@ def test_nested_partition_yaml_config_loads():
     assert load_rl_config(
         Path(__file__).resolve().parents[1] / "configs" / "rl_default.yaml"
     )["agent"]["name"] == "cem"
+
+
+def test_np_7d_deep_init07_config():
+    cfg = load_rl_config(_NP_7D_CONFIG)
+    assert cfg["param_space"]["track"] == "standard_7d"
+    assert cfg["agent"]["name"] == "nested_partition"
+    assert cfg["training"]["total_episodes"] == 1920
+    assert cfg["evaluation"]["tag"] == _NP_7D_CONFIG.stem
+
+
+@pytest.mark.parametrize("agent_seed,expected_seed", [(0, 0), (None, 17)])
+def test_training_agent_seed_precedence(monkeypatch, tmp_path, agent_seed, expected_seed):
+    from cfa_rl import train
+
+    cfg = load_rl_config(_NP_7D_CONFIG)
+    cfg["training"]["seed"] = 17
+    cfg["agent"]["nested_partition"]["seed"] = agent_seed
+    cfg["evaluation"]["out_dir"] = str(tmp_path)
+    monkeypatch.setattr(train, "load_rl_config", lambda path: cfg)
+    monkeypatch.setattr(train, "SimulationEvaluator", Mock())
+    env = Mock()
+    env.step.side_effect = StopIteration  # Capture the first action without simulating.
+    monkeypatch.setattr(train, "CFAEnv", Mock(return_value=env))
+    with pytest.raises(StopIteration):
+        train.train(_NP_7D_CONFIG, total_episodes=1)
+    expected = NestedPartitionAgent(dim=7, seed=expected_seed).act(np.zeros(4))
+    np.testing.assert_array_equal(env.step.call_args.args[0], expected)

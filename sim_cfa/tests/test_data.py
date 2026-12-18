@@ -48,6 +48,18 @@ def test_network_counts_and_initial_stocks(dataset) -> None:
     assert n_arcs == 870
 
 
+def test_initial_stock_override(dataset) -> None:
+    cfg = load_config(CONFIG_PATH.with_name("default_init07_gp600_path255.yaml"))
+    init07 = load_dataset(cfg.paths)
+
+    assert init07.gp_initial.sum() == 600
+    assert init07.gp_initial[0] == 392
+    assert init07.path_initial.sum() == 255
+    assert dataset.gp_initial.sum() == 459
+    assert dataset.gp_initial[0] == 230
+    assert dataset.path_initial.sum() == 396
+
+
 def test_patch_to_path_allocation_conservation(dataset) -> None:
     # Weights per (date, slot, patch) must sum to 1.0
     patch_w_sum = np.add.reduceat(dataset.link_weights, dataset.patch_ptr[:-1], axis=2)

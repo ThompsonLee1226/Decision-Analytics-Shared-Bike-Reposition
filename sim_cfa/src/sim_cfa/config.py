@@ -22,6 +22,7 @@ class DataPathsConfig:
     hw8_zip: Path
     group3_zip: Path
     gp_pred_override_csv: Path | None = None
+    initial_stock_override_csv: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -284,11 +285,15 @@ def load_config(config_path: str | Path) -> SimulationConfig:
     if "hw8_zip" not in paths_raw or "group3_zip" not in paths_raw:
         raise ValueError("Config section 'paths' must define 'hw8_zip' and 'group3_zip'")
     override_raw = paths_raw.get("gp_pred_override_csv")
+    stock_override_raw = paths_raw.get("initial_stock_override_csv")
     paths = DataPathsConfig(
         hw8_zip=_resolve_path(paths_raw["hw8_zip"], path.parent),
         group3_zip=_resolve_path(paths_raw["group3_zip"], path.parent),
         gp_pred_override_csv=(
             _resolve_path(override_raw, path.parent) if override_raw else None
+        ),
+        initial_stock_override_csv=(
+            _resolve_path(stock_override_raw, path.parent) if stock_override_raw else None
         ),
     )
 

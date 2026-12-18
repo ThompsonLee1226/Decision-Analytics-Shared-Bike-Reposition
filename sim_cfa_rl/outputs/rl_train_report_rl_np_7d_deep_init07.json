@@ -1,0 +1,56 @@
+{
+  "tag": "rl_np_7d_deep_init07",
+  "track": "standard_7d",
+  "dim": 7,
+  "agent": "nested_partition",
+  "episodes": 1920,
+  "elapsed_sec": 1334.1,
+  "best_reward": 115.02380952380952,
+  "best_params": {
+    "tau_l": 180.0,
+    "tau_d": 120.0,
+    "phi": 0.389,
+    "lam": 0.0656,
+    "mu": 0.2787,
+    "eta": 0.1828,
+    "beta": 0.5306,
+    "enforce_weight_order": true,
+    "loading_horizon_mode": "window",
+    "gamma_prepos": 0.0,
+    "terminal_load_cutoff": false,
+    "gp_weight_mode": "uniform",
+    "hub_weight": 1.0,
+    "hub_gp": "GP01"
+  },
+  "best_action": [
+    0.7554452954917803,
+    0.7886982036580792,
+    0.38936802003336,
+    0.5529480724965885,
+    0.06318230451865658,
+    0.4352960798510035,
+    0.6293621555785139
+  ],
+  "best_summary": {
+    "mean_lift": 115.02380952380952,
+    "mean_travel_min": 143.69934759523812,
+    "mean_wait_min": 0.0,
+    "mean_service_rate": 0.9315420606940551,
+    "mean_satisfied": 1148.047619047619,
+    "mean_demand": 1233.2857142857142,
+    "n_episodes": 42
+  },
+  "reward_config": {
+    "lift_weight": 1.0,
+    "travel_weight": 0.0,
+    "wait_weight": 0.0,
+    "service_rate_weight": 0.0,
+    "normalize": false
+  },
+  "artifacts": {
+    "best_json": "sim_cfa_rl/outputs/rl_best_rl_np_7d_deep_init07.json",
+    "history_csv": "sim_cfa_rl/outputs/rl_history_rl_np_7d_deep_init07.csv",
+    "tuned_yaml": "sim_cfa_rl/outputs/tuned_rl_rl_np_7d_deep_init07.yaml",
+    "checkpoint": "sim_cfa_rl/outputs/rl_agent_rl_np_7d_deep_init07.json"
+  }
+}

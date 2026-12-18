@@ -12,6 +12,10 @@ from tempfile import NamedTemporaryFile
 RL_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = RL_ROOT / "configs" / "rl_7d.yaml"
 DEEP_CONFIG = DEFAULT_CONFIG.with_name("rl_7d_deep.yaml")
+DEEP_INIT07_CONFIG = DEFAULT_CONFIG.with_name("rl_7d_deep_init07.yaml")
+NP_DEEP_INIT07_CONFIG = DEFAULT_CONFIG.with_name("rl_np_7d_deep_init07.yaml")
+DEEP_CONFIGS = (DEEP_CONFIG, DEEP_INIT07_CONFIG, NP_DEEP_INIT07_CONFIG)
+DEEP_TAGS = tuple(path.stem for path in DEEP_CONFIGS)
 PROVENANCE_NAME = "rl_provenance_rl_7d.json"
 sys.path.insert(0, str(RL_ROOT / "src"))
 
@@ -43,7 +47,8 @@ def input_snapshot(config_path):
     config_hash = sha256_file(config_path)
     cfg = load_rl_config(config_path)  # Same merged defaults and resolved paths as train().
     sim = cfg["sim"]
-    tau_n = load_config(sim["config"]).operations.tau_n
+    sim_cfg = load_config(sim["config"])
+    tau_n = sim_cfg.operations.tau_n
     override = cfg["param_space"]["tau_n"]
     if override is not None and (type(override) not in (int, float) or override != tau_n):
         raise ValueError(f"{config_path}: param_space.tau_n={override!r} must be null "
@@ -52,10 +57,11 @@ def input_snapshot(config_path):
     track = cfg["param_space"]["track"]
     tag = cfg["evaluation"]["tag"]
     if (train_fold != "fold2" or test_fold != "fold3" or sim["use_oof"] is not True
-            or track != "standard_7d" or tag not in ("rl_7d", "rl_7d_deep")):
+            or track != "standard_7d" or tag not in ("rl_7d", *DEEP_TAGS)):
         raise ValueError(f"{config_path}: expected train_fold=fold2, test_fold=fold3, "
                          "use_oof=true, track=standard_7d and a supported 7D tag")
-    if Path(config_path).resolve() == DEEP_CONFIG and tag != "rl_7d_deep":
+    resolved = Path(config_path).resolve()
+    if resolved in DEEP_CONFIGS and tag != resolved.stem:
         raise ValueError(f"{config_path}: deep training must use its own artifact tag")
     for fold in (train_fold, test_fold):
         if tuple(cfg["folds"][fold]) != DEFAULT_FOLDS[fold]:
@@ -65,7 +71,11 @@ def input_snapshot(config_path):
         "oof_csv": sim["oof_csv"], "oof_sha256": sha256_file(sim["oof_csv"]),
         "rl_config_sha256": config_hash, "effective_config": cfg,
     }
-    if tag == "rl_7d_deep":
+    stock_csv = sim_cfg.paths.initial_stock_override_csv
+    if stock_csv is not None:
+        snapshot["initial_stock_override_csv"] = str(stock_csv)
+        snapshot["initial_stock_sha256"] = sha256_file(stock_csv)
+    if tag in DEEP_TAGS:
         baseline = json.loads((RL_ROOT / "outputs" / PROVENANCE_NAME).read_text(encoding="utf-8"))
         if snapshot["oof_sha256"] != baseline["oof_sha256"]:
             raise ValueError("Deep training OOF SHA-256 differs from the archived 7D baseline")
@@ -77,7 +87,10 @@ def verify_input_hashes(snapshot, config_path):
     if ("sim_config_sha256" in snapshot and
             sha256_file(snapshot["effective_config"]["sim"]["config"]) != snapshot["sim_config_sha256"]):
         raise ValueError("Simulator config SHA-256 changed since preflight")
-    for key, path in (("oof_sha256", snapshot["oof_csv"]), ("rl_config_sha256", config_path)):
+    checks = [("oof_sha256", snapshot["oof_csv"]), ("rl_config_sha256", config_path)]
+    if "initial_stock_sha256" in snapshot:
+        checks.append(("initial_stock_sha256", snapshot["initial_stock_override_csv"]))
+    for key, path in checks:
         if sha256_file(path) != snapshot[key]:
             raise ValueError(f"{key} changed since preflight: {path}")
 
@@ -104,6 +117,9 @@ def preflight(config_path):
     with SimulationEvaluator(sim["config"], sim["oof_csv"], use_oof=True, mode=sim["mode"],
                              folds=cfg["folds"]) as evaluator:
         ds = evaluator.dataset
+        if "initial_stock_override_csv" in snapshot:
+            snapshot["initial_gp_bikes"] = int(ds.gp_initial.sum())
+            snapshot["initial_path_bikes"] = int(ds.path_initial.sum())
         for role in ("train", "test"):
             indices = evaluator.fold_indices(snapshot[f"{role}_fold"])
             snapshot[f"{role}_dates"] = [ds.dates[i] for i in indices]
@@ -120,6 +136,10 @@ def run(config_path, check_only):
     print(f"Fold 2 OOF: 14 dates x 30 GPs x 8 slots = 3360 unique cells; "
           f"Fold 3: {len(snapshot['test_dates'])} dates\n"
           f"oof_sha256={snapshot['oof_sha256']}\nrl_config_sha256={snapshot['rl_config_sha256']}")
+    if "initial_stock_override_csv" in snapshot:
+        print(f"06:30 initial stock: GP={snapshot['initial_gp_bikes']}, "
+              f"Path={snapshot['initial_path_bikes']}\n"
+              f"initial_stock_sha256={snapshot['initial_stock_sha256']}")
     if check_only:
         return
 
@@ -137,7 +157,7 @@ def run(config_path, check_only):
     snapshot.update(best_episode=best["episode"], best_reward=report["best_reward"],
                     best_params=report["best_params"], episodes=report["episodes"],
                     tuned_yaml=report["artifacts"]["tuned_yaml"])
-    if evaluation["tag"] == "rl_7d_deep":
+    if evaluation["tag"] in DEEP_TAGS:
         snapshot["tuned_yaml_sha256"] = sha256_file(snapshot["tuned_yaml"])
     payload = json.dumps(snapshot, ensure_ascii=False, indent=2, allow_nan=False)
     with NamedTemporaryFile(dir=output.parent, delete=False) as temp:

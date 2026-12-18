@@ -291,8 +291,16 @@ def _apply_gp_pred_override(
 
 
 def load_dataset(paths: DataPathsConfig) -> Dataset:
-    """Load and validate all network, initial-stock, and demand tables directly from zips."""
-    init_df = _read_zip_csv(paths.group3_zip, "初始分布与容量上限_30GP_173Path.csv")
+    """Load and validate network, initial-stock, and demand tables from archives and overrides."""
+    init_csv = paths.initial_stock_override_csv
+    if init_csv is not None:
+        if not init_csv.exists():
+            raise FileNotFoundError(f"initial_stock_override_csv not found: {init_csv}")
+        init_df = pd.read_csv(init_csv)
+        init_label = init_csv.name
+    else:
+        init_label = "初始分布与容量上限_30GP_173Path.csv"
+        init_df = _read_zip_csv(paths.group3_zip, init_label)
     arcs_870_df = _read_zip_csv(paths.group3_zip, "01_870条有向弧表.csv")
 
     base_arcs_df = _read_zip_csv(paths.hw8_zip, "network/01_有向弧表.csv")
@@ -307,7 +315,7 @@ def load_dataset(paths: DataPathsConfig) -> Dataset:
     _require_columns(
         init_df,
         ("单位类型", "单位编号", "06:30初始车数", "容量上限_辆"),
-        "初始分布与容量上限_30GP_173Path.csv",
+        init_label,
     )
     gp_init_df = init_df[init_df["单位类型"] == "GP"].sort_values("单位编号")
     path_init_df = init_df[init_df["单位类型"] == "Path"].sort_values("单位编号")
