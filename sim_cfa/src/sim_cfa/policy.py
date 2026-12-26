@@ -202,12 +202,9 @@ class RollingCFAPolicy:
         q_cap = ops.vehicle_capacity
         q_rem = state.empty_slots
         current_load = q_cap - q_rem
-        # Wait cost mirrors Eq. (5) for a degenerate action with dt = tau_w,
-        # x_l = x_r = 0 and no target GP (no relief, pre-positioning, empty-slot
-        # or local-gain terms): time cost lam*tau_w minus the value of the load
-        # retained on the vehicle (mu_eff, zeroed by the terminal load cutoff).
+        # Waiting advances the clock by tau_w without a separate travel-time charge.
         wait_past_end = p.terminal_load_cutoff and (t_k + ops.tau_w >= shift_end - _HORIZON_EPS)
-        wait_cost = p.lam * ops.tau_w - (0.0 if wait_past_end else p.mu * current_load)
+        wait_cost = 0.0 if wait_past_end else -p.mu * current_load
 
         gp_weights = self._gp_weights(rates)
         x_l_cands = self.generate_loading_candidates(state, rates)
@@ -344,6 +341,16 @@ class RollingCFAPolicy:
                 - mu_eff * (r_arr - relieved)
                 - local_gain[xl_pos]
             )
+
+        # Pure travel forgoes the shortage relief or collection opportunity here.
+        if state.location != DEPOT_IDX:
+            j = state.location
+            u0, e0 = rates.evaluate_node_lookahead_batch(
+                t_k, np.array([t_k]), state.gp_inventory[j], self._gp_cap_f[j],
+                j, p.tau_d, p.tau_l, ops.delta_t,
+            )
+            opportunity = (p.beta - p.mu) * min(current_load, u0[0]) + p.eta * min(q_rem, e0[0])
+            cost_arr[(xl_arr == 0) & (xr_arr == 0)] += opportunity
 
         global_min = float(cost_arr.min())
         # Step 4 fallback: wait at current node if no move beats waiting cost

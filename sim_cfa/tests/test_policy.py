@@ -110,12 +110,16 @@ def _scalar_cfa_reference(
 
     x_l_cands = policy.generate_loading_candidates(state, rates)
     local_gain = {0: 0.0}
+    opportunity = 0.0
     if state.location != DEPOT_IDX:
         loc = state.location
         end = min(t_k + p.tau_d, t_max_horizon)
         stock = float(state.gp_inventory[loc])
         cap = float(policy.dataset.gp_capacity[loc])
         _, baseline = rollout_seg(stock, t_k, end, cap, loc, count_u=True)
+        end_l = min(t_k + p.tau_l, t_max_horizon)
+        surplus, _ = rollout_seg(stock, t_k, end_l, cap, loc, count_u=False)
+        opportunity = (p.beta - p.mu) * min(load, baseline) + p.eta * min(q_rem, surplus)
         for x_l in x_l_cands:
             _, after = rollout_seg(stock - x_l, t_k, end, cap, loc, count_u=True)
             local_gain[x_l] = baseline - after
@@ -165,10 +169,12 @@ def _scalar_cfa_reference(
                     - p.eta * min(q_cap - r_val, e_val)
                     - mu_eff * (r_val - rel)
                 )
+                if x_l == 0 and x_r == 0:
+                    cost += opportunity
                 cands.append((cost, dt, abs(x_l), x_r, i, x_l))
 
     wait_past_end = p.terminal_load_cutoff and (t_k + ops.tau_w >= t_max_horizon - 1e-9)
-    wait_thr = p.lam * ops.tau_w - (0.0 if wait_past_end else p.mu * load)
+    wait_thr = 0.0 if wait_past_end else -p.mu * load
     min_c = min(c[0] for c in cands)
     tied = [c for c in cands if c[0] <= min_c + 1e-12]
     best = min(tied, key=lambda c: (c[1], c[2], c[3], c[4]))
@@ -299,20 +305,33 @@ def test_enroute_floor_ulp_tolerance() -> None:
 
 
 def test_wait_fallback_when_no_profitable_move() -> None:
-    # All travel times exceed tau_w = 5 min, so no zero-value move beats waiting
-    ds = _make_toy_dataset(travel_01=6.0, travel_02=7.0, travel_12=8.0)
+    ds = _make_toy_dataset(travel_01=1.0)
     ops = OperationsConfig(vehicle_capacity=25, initial_empty_slots=15)  # 10 bikes on truck
     params = CFAParams(tau_l=60.0, tau_d=60.0, phi=0.5, lam=0.2, mu=0.5, eta=0.5)
     pol = RollingCFAPolicy(ds, ops, DepotConfig(), params)
 
-    # Zero demand and stock -> U=0, E=0 -> best move cost = lam*dt - mu*10 >= lam*tau_w - mu*10
+    # Even a one-minute move with no benefit should lose to a five-minute wait.
     rates = DailyDemandRates(np.zeros((8, 3)), np.zeros((8, 3)), slot_duration_min=30.0)
     state = State(3, 30.0, 0, 15, np.array([0, 0, 0]), np.zeros(6, dtype=np.int64))
     action = pol.select_action(state, rates)
     assert action.is_wait
     assert action.x_l == 0 and action.x_d == 0 and action.x_r == 0
     assert action.est_arrival_min == 35.0
-    assert action.cost == pytest.approx(0.2 * 5.0 - 0.5 * 10.0)
+    assert action.cost == pytest.approx(-0.5 * 10.0)
+
+
+def test_pure_travel_requires_an_improvement_over_staying() -> None:
+    ds = _make_toy_dataset(travel_01=1.0)
+    ops = OperationsConfig(vehicle_capacity=20, initial_empty_slots=20)
+    pol = RollingCFAPolicy(ds, ops, DepotConfig(), CFAParams())
+    arrivals = np.zeros((8, 3))
+    arrivals[0, 0] = 5  # Future local surplus, no bikes to load yet.
+    rates = DailyDemandRates(np.zeros_like(arrivals), arrivals)
+    state = State(1, 0.0, 0, 20, np.array([0, 5, 0]), np.zeros(6, dtype=np.int64))
+    assert pol.select_action(state, rates).is_wait
+    better = replace(state, gp_inventory=np.array([0, 10, 0]))
+    move = pol.select_action(better, rates)
+    assert not move.is_wait and (move.x_l, move.x_d, move.x_r) == (0, 1, 0)
 
 
 @pytest.mark.parametrize("tau_d,tau_l", [(60.0, 60.0), (90.0, 45.0), (45.0, 90.0), (10.0, 4.0)])
@@ -449,8 +468,6 @@ def test_batched_policy_full_episode_parity_with_scalar_reference(
 
 def test_core_hub_options_a_b_c_mechanics() -> None:
     """Verify Option A shift guard, Option B pre-positioning & cutoff, and Option C weighting."""
-    # Travel times exceed tau_w = 5 min so waiting beats zero-value moves under the
-    # time-costed wait rule (lam*tau_w - mu_eff*load).
     ds = _make_toy_dataset(gp_cap=(100, 100, 100), travel_01=6.0, travel_02=6.0, travel_12=6.0)
     ops = OperationsConfig(vehicle_capacity=20, initial_empty_slots=20)
 
@@ -527,7 +544,7 @@ def test_core_hub_options_a_b_c_mechanics() -> None:
     # A loaded truck waiting exactly until shift end also loses its retained-load value.
     at_cutoff = replace(s_loaded_gp02, time_min=ops.shift_duration_min - ops.tau_w)
     wait = p_cut.select_action(at_cutoff, rates)
-    assert wait.is_wait and wait.cost == pytest.approx(p_cut.params.lam * ops.tau_w)
+    assert wait.is_wait and wait.cost == pytest.approx(0.0)
     assert _scalar_cfa_reference(p_cut, at_cutoff, rates) == wait
 
     # Option C hub_boost: equidistant GP01 vs GP03 with equal shortage -> hub_boost picks GP03
